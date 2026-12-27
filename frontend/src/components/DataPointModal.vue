@@ -205,7 +205,24 @@ const mapping = computed(() => {
   }
 })
 
+// 连续添加沿用批量添加的避让规则，保留同类时标变体和控制/监视配对。
+function nextIoa(ioa: number, asduType: string) {
+  const type = findAsduTypeOption(asduType)
+  if (!type) return undefined
+  let next = ioa + 1
+  // 父组件按 IOA 升序传入本站点表。
+  for (const point of props.existingPoints ?? []) {
+    if (point.ioa < next) continue
+    if (point.ioa > next) break
+    const other = findAsduTypeOption(point.asdu_type)
+    if (other && other.value[0] === type.value[0]
+      && (other.value === type.value || other.category !== type.category)) next++
+  }
+  return next <= IOA_MAX ? next : undefined
+}
+
 async function handleConfirm() {
+  if (isSaving.value) return
   // v-model.number 清空输入框时给出 ''(空串)而非 undefined,小数也能通过
   // number 输入;这两类值穿透后会落到后端 serde 的原始报错,须在表单层拦截。
   if (
@@ -250,8 +267,10 @@ async function handleConfirm() {
       request.new_ioa = formIoa.value
       request.new_asdu_type = formAsduType.value
     }
+    const saved = { ioa: formIoa.value, asdu_type: formAsduType.value }
     await invoke(isEditing.value ? 'update_data_point_definition' : 'add_data_point', { request })
-    emit('added', { ioa: formIoa.value, asdu_type: formAsduType.value })
+    if (!isEditing.value) formIoa.value = nextIoa(saved.ioa, saved.asdu_type)
+    emit('added', saved)
   } catch (e) {
     await showAlert(String(e))
   } finally {
@@ -267,10 +286,10 @@ async function handleConfirm() {
       <div class="modal">
         <div class="modal-header">
           <span class="modal-title">{{ isEditing ? t('pointModal.editTitle') : t('pointModal.title') }}</span>
-          <AppButton variant="ghost" icon="x" class="btn-close" :aria-label="t('common.cancel')" @click="$emit('close')" />
+          <AppButton variant="ghost" icon="x" class="btn-close" :disabled="isSaving" :aria-label="t('common.cancel')" @click="$emit('close')" />
         </div>
 
-        <div class="modal-body">
+        <fieldset class="modal-body" :disabled="isSaving">
           <div class="form-group">
             <label class="form-label">{{ t('pointModal.ioaLabel') }}</label>
             <input
@@ -367,11 +386,12 @@ async function handleConfirm() {
             </select>
             <div class="form-hint">{{ t('pointModal.mappingHint') }}</div>
           </div>
-        </div>
+        </fieldset>
 
         <div class="modal-footer">
           <AppButton class="btn-secondary" :disabled="isSaving" @click="$emit('close')">{{ t('common.cancel') }}</AppButton>
-          <AppButton variant="primary" class="btn-primary" :disabled="isSaving || sameTypeDupExists" @click="handleConfirm">
+          <!-- 快速成功时，双击的第二下不能把顺延后的地址也提交。 -->
+          <AppButton variant="primary" class="btn-primary" :disabled="isSaving || sameTypeDupExists" @click="$event.detail <= 1 && handleConfirm()">
             {{ isSaving ? t('pointModal.saving') : (isEditing ? t('pointModal.save') : t('pointModal.add')) }}
           </AppButton>
         </div>
@@ -426,6 +446,9 @@ async function handleConfirm() {
 }
 
 .modal-body {
+  margin: 0;
+  border: 0;
+  min-width: 0;
   padding: 20px;
   flex: 1 1 auto;
   min-height: 0;

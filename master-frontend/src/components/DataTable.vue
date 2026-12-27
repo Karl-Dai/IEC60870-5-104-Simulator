@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, inject, watch, onMounted, onUnmounted, computed, shallowRef, nextTick, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import ContextMenu from '@shared/components/ContextMenu.vue'
 import type { ReceivedDataPointInfo, IncrementalDataResponse, CommandType, ControlResult, ChangedCategoriesMap, CategoryCountsMap } from '../types'
 import { getControlConfig, asduHasTimestamp } from '../types'
 import ControlDialog from './ControlDialog.vue'
@@ -213,9 +214,6 @@ function initConnection(connId: string) {
 }
 
 onMounted(() => {
-  document.addEventListener('pointerdown', dismissOutsideMenu, true)
-  document.addEventListener('keydown', dismissOnEscape)
-  window.addEventListener('blur', hideContextMenu)
   if (selectedConnectionId.value) {
     initConnection(selectedConnectionId.value)
   }
@@ -223,9 +221,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true
-  document.removeEventListener('pointerdown', dismissOutsideMenu, true)
-  document.removeEventListener('keydown', dismissOnEscape)
-  window.removeEventListener('blur', hideContextMenu)
   workspaceGeneration++
   requestGeneration++
   fetchPendingWorkspace = null
@@ -424,7 +419,6 @@ const pointCountLabel = computed(() => {
 })
 
 // === Right-click context menu ===
-const menuElement = ref<HTMLElement | null>(null)
 const contextMenu = shallowRef<{
   connectionId: string; x: number; y: number; point: ReceivedDataPointInfo
 } | null>(null)
@@ -444,14 +438,6 @@ function handleRowContextMenu(localIdx: number, event: MouseEvent) {
 
 function hideContextMenu() {
   contextMenu.value = null
-}
-
-function dismissOutsideMenu(e: Event) {
-  if (contextMenu.value && !menuElement.value?.contains(e.target as Node)) hideContextMenu()
-}
-
-function dismissOnEscape(e: KeyboardEvent) {
-  if (e.key === 'Escape') hideContextMenu()
 }
 
 function enterMultiSelect() {
@@ -617,6 +603,7 @@ function isCtxActiveOption(optValue: string): boolean {
                   @change="toggleFilteredSelection"
                 />
               </th>
+              <th class="col-ca">CA</th>
               <th class="col-ioa">IOA</th>
               <th class="col-type">{{ t('table.type') }}</th>
               <th class="col-value"><span class="th-value">{{ t('table.value') }}<DoublePointLegend /></span></th>
@@ -640,10 +627,11 @@ function isCtxActiveOption(optValue: string): boolean {
                   <input
                     type="checkbox"
                     :checked="selectedKeys.has(pointKey(point))"
-                    :aria-label="`${point.ioa} ${point.asdu_type}`"
+                    :aria-label="`CA ${point.common_address} · IOA ${point.ioa} ${point.asdu_type}`"
                     @click.stop="togglePointSelection(point)"
                   />
                 </td>
+                <td class="col-ca">{{ point.common_address }}</td>
                 <td class="col-ioa">{{ point.ioa }}</td>
                 <td class="col-type">{{ formatAsduTypeWithId(point.asdu_type, point.asdu_type_id) }}</td>
                 <td :class="['col-value', { 'value-highlight': changedKeys.has(pointKey(point)) }]"><span class="value-text">{{ formatDataPointValue(point, t) }}</span></td>
@@ -664,7 +652,8 @@ function isCtxActiveOption(optValue: string): boolean {
     </template>
 
     <!-- Right-click context menu -->
-    <div v-if="contextMenu" ref="menuElement" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }" @click.stop>
+    <ContextMenu v-if="contextMenu" :x="contextMenu.x" :y="contextMenu.y" @close="hideContextMenu">
+      <div class="ctx-target">CA {{ contextMenu.point.common_address }} · IOA {{ contextMenu.point.ioa }}</div>
       <div class="ctx-item" @click="multiSelectMode ? exitMultiSelect() : enterMultiSelect()">
         {{ multiSelectMode ? t('table.exitMultiSelect') : t('table.enterMultiSelect') }}
       </div>
@@ -705,7 +694,7 @@ function isCtxActiveOption(optValue: string): boolean {
         <div class="ctx-divider"></div>
         <div class="ctx-item" @click="ctxOpenControlDialog">{{ t('table.freeControl') }}</div>
       </template>
-    </div>
+    </ContextMenu>
 
     <!-- ControlDialog for free control / setpoint entry. Stays open after a
          successful send so the user can iterate; close via the dialog's
@@ -768,7 +757,8 @@ function isCtxActiveOption(optValue: string): boolean {
   accent-color: var(--accent);
   cursor: pointer;
 }
-.col-ioa { font-family: var(--font-mono); width: 80px; color: var(--accent); text-align: right; }
+.col-ca { font-family: var(--font-mono); width: 60px; }
+.col-ioa { font-family: var(--font-mono); width: 84px; color: var(--accent); text-align: right; }
 .col-type { font-family: var(--font-mono); width: 210px; }
 .col-value { font-family: var(--font-mono); text-align: right; transition: color 0.3s; }
 .col-value.value-highlight .value-text { color: var(--c-peach); font-weight: 700; }
@@ -798,7 +788,6 @@ function isCtxActiveOption(optValue: string): boolean {
 .ctx-result button { color: inherit; border: 0; background: transparent; cursor: pointer; }
 .ctx-item[aria-disabled="true"] { opacity: 0.5; cursor: wait; }
 .context-menu {
-  position: fixed;
   background: var(--bg-raised);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -806,6 +795,13 @@ function isCtxActiveOption(optValue: string): boolean {
   z-index: var(--z-dropdown);
   min-width: 150px;
   box-shadow: var(--shadow-lg);
+}
+
+.ctx-target {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .ctx-item {

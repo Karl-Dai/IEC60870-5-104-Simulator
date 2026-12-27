@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, inject, watch, onMounted, onUnmounted, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import ContextMenu from '@shared/components/ContextMenu.vue'
 import type { ConnectionInfo, ChangedCategoriesMap, CategoryCountsMap } from '../types'
 import { useI18n } from '@shared/i18n'
 import { dialogKey, showAlert, showConfirm } from '@shared/composables/useDialog'
@@ -430,10 +431,10 @@ function stateClass(state: string): string {
       </div>
     </div>
 
-    <div v-if="contextMenu.visible" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }">
+    <ContextMenu v-if="contextMenu.visible" :x="contextMenu.x" :y="contextMenu.y" @close="hideContextMenu">
       <button type="button" class="ctx-item" @click="ctxEditConnection">{{ t('tree.editConnection') }}</button>
       <button type="button" class="ctx-item danger" @click="ctxDeleteConnection">{{ t('tree.deleteConnection') }}</button>
-    </div>
+    </ContextMenu>
   </div>
 </template>
 
@@ -614,7 +615,6 @@ button.node-expand { background: transparent; border: 0; padding: 3px 0; flex-sh
 }
 
 .context-menu {
-  position: fixed;
   background: var(--bg-raised);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

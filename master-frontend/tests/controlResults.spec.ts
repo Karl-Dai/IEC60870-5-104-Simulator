@@ -124,6 +124,22 @@ describe('ControlDialog protocol results', () => {
     expect(wrapper.find('.result-text').text()).toBe('选择已确认 · 确认耗时 21 毫秒')
   })
 
+  it('clears the previous confirmation or rejection when the command changes', async () => {
+    const wrapper = await dialog()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.result-ok').exists()).toBe(true)
+    await wrapper.find('.mode-select select').setValue('select')
+    expect(wrapper.find('.result-indicator').exists()).toBe(false)
+    response = Promise.reject('Unknown IOA')
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').text()).toBe('Unknown IOA')
+    await wrapper.find('input[max="16777215"]').setValue('101')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(controlCalls()).toHaveLength(2)
+  })
+
   it('reports a deactivation confirmation separately', async () => {
     response = Promise.resolve(result('deactivate_confirmed', 32))
     const wrapper = await dialog()
@@ -211,6 +227,23 @@ describe('ValuePanel protocol results', () => {
     pending.resolve(result('execute_confirmed', 655))
     await flushPromises()
     expect(wrapper.find('.result-text').text()).toBe('Execution confirmed · confirmation 655 ms')
+  })
+
+  it('keeps the result on a live update but clears it when editing quick control', async () => {
+    const { wrapper, selectedPoints } = panel()
+    await wrapper.find('.ctrl-btn-primary').trigger('click')
+    await flushPromises()
+    selectedPoints.value = [{ ...selectedPoints.value[0]!, value: '12.75' }]
+    await nextTick()
+    expect(wrapper.find('.result-ok').exists()).toBe(true)
+    await wrapper.find('input[type="number"]').setValue('16')
+    expect(wrapper.find('.result-indicator').exists()).toBe(false)
+    await wrapper.find('.ctrl-btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.result-ok').exists()).toBe(true)
+    await wrapper.find('input[type="checkbox"]').setValue(true)
+    expect(wrapper.find('.result-indicator').exists()).toBe(false)
+    expect(controlCalls()).toHaveLength(2)
   })
 
   it('does not render a sent-only quick control result as successful confirmation', async () => {

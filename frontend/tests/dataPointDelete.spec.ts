@@ -150,6 +150,38 @@ describe('DataPointTable 删除', () => {
     wrapper.unmount()
   })
 
+  it('删除返回前切站仍刷新树统计，保留新站相同地址的点和选中行', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const other = { ...A, name: 'Other station' }
+    invokeMock.mockImplementation(async (cmd: string, args: any) => {
+      if (cmd === 'list_data_points_since') {
+        const points = args.commonAddress === 1 ? [A] : [other]
+        return { points, seq: 1, total_count: 1 }
+      }
+      if (cmd === 'batch_remove_data_points') return pending
+      if (cmd === 'list_point_mutations') return []
+    })
+    const { wrapper, refs } = mountTable()
+    try {
+      await selectStation(refs)
+      await wrapper.find('tbody tr').trigger('click')
+      await wrapper.find('.table-scroll-container').trigger('keydown', { key: 'Delete' })
+      expect(invokeMock).toHaveBeenCalledWith('batch_remove_data_points', expect.objectContaining({ commonAddress: 1 }))
+      refs.selectedCA.value = 2
+      await flushPromises()
+      await wrapper.find('tbody tr').trigger('click')
+      expect(refs.dataRefreshKey.value).toBe(0)
+      finish()
+      await flushPromises()
+      expect(refs.dataRefreshKey.value).toBe(1)
+      expect(wrapper.find('tbody tr').text()).toContain(other.name)
+      expect((wrapper.vm as unknown as { selectedRows: DataPointInfo[] }).selectedRows).toEqual([other])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each([1, 2])('deleting %i points refreshes the tree category and station totals', async (count) => {
     wireBackend([A, B, C])
     const { wrapper, refs } = mountTable()

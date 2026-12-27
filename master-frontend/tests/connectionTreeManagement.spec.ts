@@ -247,6 +247,25 @@ describe('ConnectionTree management', () => {
     expect((checks[1].element as HTMLInputElement).checked).toBe(false)
   })
 
+  it('keeps edge menus inside the window and dismisses them on Escape or outside clicks', async () => {
+    const tree = await render()
+    const node = tree.get('.tree-node')
+    await node.trigger('contextmenu', { clientX: window.innerWidth - 2, clientY: window.innerHeight - 1 })
+    const menu = tree.get<HTMLElement>('.context-menu').element
+    vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 96))
+    window.dispatchEvent(new Event('resize'))
+    expect(parseInt(menu.style.left) + 180).toBeLessThanOrEqual(window.innerWidth)
+    expect(parseInt(menu.style.top) + 96).toBeLessThanOrEqual(window.innerHeight)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(tree.find('.context-menu').exists()).toBe(false)
+    await node.trigger('contextmenu')
+    document.body.click()
+    await flushPromises()
+    expect(tree.find('.context-menu').exists()).toBe(false)
+    expect(deletes()).toEqual([])
+  })
+
   it('also confirms single deletion from the context menu and emits its deleted ID', async () => {
     await render()
     await wrapper!.find('.tree-node').trigger('contextmenu', { clientX: 30, clientY: 50 })

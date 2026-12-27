@@ -161,6 +161,12 @@ const currentValueStr = computed(() => {
   }
 })
 
+// The displayed result only belongs to the exact command that was sent.
+watch([ca, ioa, commandType, controlMode, currentValueStr, qualifier, cot], () => {
+  lastResult.value = null
+  errorMsg.value = ''
+}, { flush: 'sync' })
+
 const qualifierHint = computed(() => {
   switch (commandType.value) {
     case 'single':

@@ -52,6 +52,15 @@ async function openControl() {
 }
 
 describe('control target and confirmation', () => {
+  it('distinguishes identical IOAs and types across stations before sending', async () => {
+    points = [{ ...floatPoint, common_address: 1 }, floatPoint]
+    const { wrapper } = await table()
+    expect(wrapper.findAll('tbody td.col-ca').map(cell => cell.text())).toEqual(['1', '2'])
+    await wrapper.findAll('tbody tr')[1].trigger('contextmenu')
+    expect(wrapper.find('.context-menu').text()).toContain('CA 2 · IOA 102')
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('opens on the source CA despite a persisted CA, then keeps custom mode during entry', async () => {
     localStorage.setItem('iec104master.controlDialog.v1', JSON.stringify({ ca: 1, ioa: 999 }))
     const w = await openControl()

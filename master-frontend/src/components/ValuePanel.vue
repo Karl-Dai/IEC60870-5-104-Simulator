@@ -44,6 +44,8 @@ watch([
 ], resetRequest, { flush: 'sync' })
 onBeforeUnmount(resetRequest)
 
+watch([setpointDraft, cmdSelect], () => { lastResult.value = null }, { flush: 'sync' })
+
 // Auto-detect control config from selected point's category
 const controlConfig = computed(() => {
   if (!firstPoint.value) return null
@@ -137,7 +139,7 @@ function isActiveOption(optionValue: string): boolean {
         <div class="section-title">{{ t('valuePanel.selectedPoint') }}</div>
         <div v-for="point in selectedPoints" :key="`${point.common_address}|${point.ioa}|${point.asdu_type}`" class="detail-item">
           <div class="detail-row">
-            <span class="detail-label">IOA</span>
+            <span class="detail-label">CA {{ point.common_address }} · IOA</span>
             <span class="detail-value mono">{{ point.ioa }}</span>
           </div>
           <div class="detail-row">

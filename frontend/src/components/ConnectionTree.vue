@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, inject, watch, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import ContextMenu from '@shared/components/ContextMenu.vue'
 import { dialogKey } from '@shared/composables/useDialog'
 import type { showAlert as ShowAlert, showConfirm as ShowConfirm, showPrompt as ShowPrompt } from '@shared/composables/useDialog'
 import type { ServerInfo, StationInfo } from '../types'
@@ -173,7 +174,6 @@ async function deleteBatch() {
 const connectionsVisible = ref(false)
 const connectionsServerId = ref('')
 const connectionsServerLabel = ref('')
-const contextMenuElement = ref<HTMLElement | null>(null)
 const contextMenu = ref({
   show: false,
   x: 0,
@@ -247,22 +247,11 @@ onMounted(() => {
   runtimeRefreshStopped = false
   void loadTree()
   scheduleRuntimeRefresh()
-  // Capture outside interactions before tree nodes or other controls stop propagation.
-  document.addEventListener('pointerdown', dismissContextMenuOutside, true)
-  document.addEventListener('click', dismissContextMenuOutside, true)
-  document.addEventListener('scroll', dismissContextMenuOutside, true)
-  document.addEventListener('keydown', dismissContextMenuOnEscape, true)
-  window.addEventListener('blur', closeContextMenu)
 })
 onBeforeUnmount(() => {
   runtimeRefreshStopped = true
   loadGeneration++
   if (runtimeRefreshTimer !== undefined) window.clearTimeout(runtimeRefreshTimer)
-  document.removeEventListener('pointerdown', dismissContextMenuOutside, true)
-  document.removeEventListener('click', dismissContextMenuOutside, true)
-  document.removeEventListener('scroll', dismissContextMenuOutside, true)
-  document.removeEventListener('keydown', dismissContextMenuOnEscape, true)
-  window.removeEventListener('blur', closeContextMenu)
 })
 
 function toggleServer(ts: TreeServer) {
@@ -322,15 +311,6 @@ function showContextMenuForStation(e: MouseEvent, ts: TreeServer, tst: TreeStati
 
 function closeContextMenu() {
   contextMenu.value.show = false
-}
-
-function dismissContextMenuOutside(event: Event) {
-  if (!contextMenu.value.show || contextMenuElement.value?.contains(event.target as Node)) return
-  closeContextMenu()
-}
-
-function dismissContextMenuOnEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeContextMenu()
 }
 
 function clientCount(server: ServerInfo) {
@@ -595,13 +575,7 @@ function isCategorySelected(ts: TreeServer, tst: TreeStation, category: string):
     </div>
 
     <!-- Context Menu -->
-    <div
-      v-if="contextMenu.show"
-      ref="contextMenuElement"
-      class="context-menu"
-      :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
-      @click.stop
-    >
+    <ContextMenu v-if="contextMenu.show" :x="contextMenu.x" :y="contextMenu.y" @close="closeContextMenu">
       <template v-if="contextMenu.type === 'server'">
         <div
           v-if="contextMenu.serverState !== 'Running'"
@@ -625,7 +599,7 @@ function isCategorySelected(ts: TreeServer, tst: TreeStation, category: string):
         <div class="context-menu-item" @click="ctxEditRuntimeParams">{{ t('tree.ctxEditRuntimeParams') }}</div>
         <div class="context-menu-item danger" @click="ctxDeleteStation">{{ t('tree.ctxDeleteStation') }}</div>
       </template>
-    </div>
+    </ContextMenu>
 
     <ClientConnectionsModal
       :visible="connectionsVisible"
@@ -834,7 +808,6 @@ input[type="checkbox"] { accent-color: var(--c-blue); flex-shrink: 0; }
 
 /* Context Menu */
 .context-menu {
-  position: fixed;
   background: var(--c-base);
   border: 1px solid var(--c-surface1);
   border-radius: 6px;

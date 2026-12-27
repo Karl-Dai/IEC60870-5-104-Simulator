@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, inject, watch, computed, onMounted, onUnmounted, shallowRef, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import ContextMenu from '@shared/components/ContextMenu.vue'
 import { dialogKey } from '@shared/composables/useDialog'
 import type { showAlert as ShowAlert } from '@shared/composables/useDialog'
 import type {
@@ -810,6 +811,7 @@ async function onPointEdited(target?: { ioa: number; asdu_type: string }) {
   dataMap = new Map()
   lastSeq = 0
   await loadDataPoints()
+  dataRefreshKey.value++
   if (epoch !== selectionEpoch || selectedCategory.value !== category) return
   const targetType = target ? findAsduTypeOption(target.asdu_type)?.value : undefined
   selectedRows.value = target
@@ -821,7 +823,6 @@ async function onPointEdited(target?: { ioa: number; asdu_type: string }) {
         keys.has(pointKey(point.ioa, point.asdu_type))
       )
   emitSelection()
-  dataRefreshKey.value++
 }
 
 async function handlePointEdited(target: { ioa: number; asdu_type: string }) {
@@ -838,24 +839,6 @@ function onBatchWritten() {
 // Context menu for delete — acts on the current selection, not just the
 // right-clicked row, so multi-select (ctrl/shift) can be batch-deleted.
 const contextMenu = shallowRef({ show: false, x: 0, y: 0, point: null as DataPointInfo | null })
-const contextMenuElement = ref<HTMLElement | null>(null)
-
-watch(() => contextMenu.value.show, (visible, _, onCleanup) => {
-  if (!visible) return
-  function dismissOutside(e: Event) {
-    if (!contextMenuElement.value?.contains(e.target as Node)) closeContextMenu()
-  }
-  function dismissOnEscape(e: KeyboardEvent) {
-    if (e.key === 'Escape') closeContextMenu()
-  }
-  document.addEventListener('pointerdown', dismissOutside, true)
-  document.addEventListener('keydown', dismissOnEscape, true)
-  onCleanup(() => {
-    document.removeEventListener('pointerdown', dismissOutside, true)
-    document.removeEventListener('keydown', dismissOnEscape, true)
-  })
-})
-
 function showContextMenu(e: MouseEvent, point: DataPointInfo) {
   e.preventDefault()
   // 普通模式右键只定位当前点；多选模式右键未选中点时把它追加到选区，
@@ -970,12 +953,11 @@ async function deleteSelectedPoints() {
       commonAddress: ca,
       points: targets,
     })
+    // 树统计覆盖所有站，只有当前站的表格可以直接修改。
+    dataRefreshKey.value++
     if (!isCurrentSelection(serverId, ca, epoch)) return
     for (const t of targets) dataMap.delete(pointKey(t.ioa, t.asdu_type))
     updateDisplay()
-    // Refresh station and category totals after the definition mutation succeeds.
-    dataRefreshKey.value++
-    await loadDataPoints()
   } catch (e) {
     await showAlert(String(e))
   }
@@ -1526,13 +1508,7 @@ defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoint
     </div>
 
     <!-- Context Menu -->
-    <div
-      v-if="contextMenu.show"
-      ref="contextMenuElement"
-      class="context-menu"
-      :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
-      @click.stop
-    >
+    <ContextMenu v-if="contextMenu.show" :x="contextMenu.x" :y="contextMenu.y" @close="closeContextMenu">
       <div class="context-menu-item" @click="multiSelectMode ? exitMultiSelect() : enterMultiSelect()">
         {{ multiSelectMode ? t('table.exitMultiSelect') : t('table.enterMultiSelect') }}
       </div>
@@ -1553,7 +1529,7 @@ defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoint
       <div class="context-menu-item danger" @click="deleteSelectedPoints">
         {{ selectedCount > 1 ? `${t('table.deletePoint')} (${selectedCount})` : t('table.deletePoint') }}
       </div>
-    </div>
+    </ContextMenu>
 
     <SimulationSettingsDrawer
       :visible="showSimulationDrawer"
@@ -1984,7 +1960,6 @@ th.col-value {
 
 /* Context Menu */
 .context-menu {
-  position: fixed;
   background: var(--c-base);
   border: 1px solid var(--c-surface1);
   border-radius: 6px;

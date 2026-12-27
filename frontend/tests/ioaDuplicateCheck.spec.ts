@@ -80,6 +80,62 @@ describe('DataPointModal 跨类型重复 IOA 警告', () => {
   })
 })
 
+describe('DataPointModal 连续添加', () => {
+  it('成功后保留弹窗并跳过同方向冲突，刷新点表后不误报重复', async () => {
+    const ww = mountPointModal()
+    await setIoaAndType(ww, 0, 'MSpNa1')
+    await ww.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(ww.emitted('added')).toEqual([[{ ioa: 0, asdu_type: 'MSpNa1' }]])
+    expect(ww.emitted('close')).toBeUndefined()
+    await ww.setProps({ existingPoints: [...existing, { ...existing[1], ioa: 0 }] })
+    // IOA 1 为 DP，2 为 SP，3 是可共用的 SP-TB 变体。
+    expect((ww.get('input[type="number"]').element as HTMLInputElement).value).toBe('3')
+    expect(ww.find('.form-hint--error').exists()).toBe(false)
+    expect(warnEl(ww).exists()).toBe(false)
+    ww.get('.btn-primary').element.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+    await flushPromises()
+    expect(ww.emitted('added')).toHaveLength(1)
+    await ww.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect(ww.emitted('added')?.[1]).toEqual([{ ioa: 3, asdu_type: 'MSpNa1' }])
+    expect((ww.get('input[type="number"]').element as HTMLInputElement).value).toBe('4')
+  })
+
+  it('已到最大 IOA 时清空地址，不越界或回绕到 0', async () => {
+    const ww = mountPointModal()
+    await setIoaAndType(ww, 16_777_215, 'MSpNa1')
+    await ww.get('.btn-primary').trigger('click')
+    await flushPromises()
+    expect((ww.get('input[type="number"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('保存期间回车不重复提交，失败保留内容，重试成功后才顺延', async () => {
+    const ww = mountPointModal()
+    await setIoaAndType(ww, 100, 'MSpNa1')
+    const ioa = ww.get('input[type="number"]')
+    const name = ww.get('input[type="text"]')
+    await name.setValue('breaker')
+    let reject!: (error: string) => void
+    invokeMock.mockClear().mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    await ww.get('.btn-primary').trigger('click')
+    await ioa.trigger('keyup.enter')
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+    expect(ww.get('.btn-close').attributes('disabled')).toBeDefined()
+    reject('save failed')
+    await flushPromises()
+    expect(ww.emitted('added')).toBeUndefined()
+    expect((ioa.element as HTMLInputElement).value).toBe('100')
+    expect((name.element as HTMLInputElement).value).toBe('breaker')
+    expect(ww.get('.btn-primary').attributes('disabled')).toBeUndefined()
+    await ioa.trigger('keyup.enter')
+    await flushPromises()
+    expect(invokeMock).toHaveBeenCalledTimes(2)
+    expect(invokeMock.mock.calls[1]).toEqual(invokeMock.mock.calls[0])
+    expect((ioa.element as HTMLInputElement).value).toBe('101')
+  })
+})
+
 describe('BatchAddModal 跨类型重复 IOA 警告', () => {
   function mountBatch(
     existingPoints: Array<{ ioa: number; asdu_type: string; category: string }> = existing,
