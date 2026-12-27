@@ -291,6 +291,15 @@ export type DictShape = {
     cot9: string
     cot10: string
     sending: string
+    waitingForConfirmation: string
+    selectConfirmed: string
+    executeConfirmed: string
+    deactivateConfirmed: string
+    sentUnconfirmed: string
+    resultUnconfirmed: string
+    confirmationDuration: string
+    sendDuration: string
+    elapsedDuration: string
     send: string
   }
   about: {
@@ -731,6 +740,15 @@ const dict: DictShape = {
     cot9: '9 - 停止激活确认',
     cot10: '10 - 激活终止',
     sending: '发送中...',
+    waitingForConfirmation: '等待确认…',
+    selectConfirmed: '选择已确认',
+    executeConfirmed: '执行已确认',
+    deactivateConfirmed: '停止激活已确认',
+    sentUnconfirmed: '已发送，未等待确认',
+    resultUnconfirmed: '尚未核实确认结果',
+    confirmationDuration: '确认耗时 {ms} 毫秒',
+    sendDuration: '发送耗时 {ms} 毫秒',
+    elapsedDuration: '耗时 {ms} 毫秒',
     send: '发送',
   },
   about: {

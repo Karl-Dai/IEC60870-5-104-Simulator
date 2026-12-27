@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import type { CommandType, ControlResult } from '../types'
 import { useI18n } from '@shared/i18n'
 import AppButton from '@shared/components/ui/AppButton.vue'
 import AppSelect from '@shared/components/ui/AppSelect.vue'
+import { controlResultStatus } from '../utils/controlResult'
 
 const { t } = useI18n()
 
@@ -63,6 +64,24 @@ if (commandType.value === 'bitstring' && controlMode.value !== 'execute') {
 const errorMsg = ref('')
 const sending = ref(false)
 const lastResult = ref<ControlResult | null>(null)
+const resultStatus = computed(() => lastResult.value ? controlResultStatus(lastResult.value) : null)
+const waitingForConfirmation = ref(false)
+let requestGeneration = 0
+
+function resetRequest() {
+  requestGeneration++
+  sending.value = false
+  waitingForConfirmation.value = false
+  lastResult.value = null
+  errorMsg.value = ''
+}
+
+function close() {
+  resetRequest()
+  emit('close')
+}
+
+onBeforeUnmount(resetRequest)
 
 // Advanced parameters (intentionally not persisted — these are per-send
 // tweaks the user usually wants to set deliberately each time)
@@ -87,8 +106,8 @@ const scaledValue = ref(saved.scaledValue ?? '0')
 const floatValue = ref(saved.floatValue ?? '0.0')
 const bitstringValue = ref<number>(saved.bitstringValue ?? 0)
 
-function savePersisted() {
-  const data: Persisted = {
+function persistedValues(): Persisted {
+  return {
     ca: ca.value,
     ioa: ioa.value,
     commandType: commandType.value,
@@ -101,14 +120,11 @@ function savePersisted() {
     floatValue: floatValue.value,
     bitstringValue: bitstringValue.value,
   }
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch { /* ignore */ }
 }
 
-watch(() => props.visible, (v) => {
+watch(() => [props.visible, props.connectionId] as const, ([v]) => {
+  resetRequest()
   if (v) {
-    errorMsg.value = ''
-    sending.value = false
-    lastResult.value = null
     qualifier.value = 0
     cot.value = 6
     showAdvanced.value = false
@@ -119,7 +135,7 @@ watch(() => props.visible, (v) => {
     if (props.prefillIoa != null) ioa.value = props.prefillIoa
     if (props.prefillCommandType) commandType.value = props.prefillCommandType
   }
-})
+}, { flush: 'sync' })
 
 watch(commandType, () => {
   qualifier.value = 0
@@ -190,14 +206,19 @@ const controlModeValue = computed({
 })
 
 async function send() {
-  if (!props.connectionId) return
+  if (!props.visible || !props.connectionId || sending.value) return
+  const generation = ++requestGeneration
+  const connectionId = props.connectionId
+  const savedValues = persistedValues()
+  const isCurrentRequest = () => generation === requestGeneration && props.visible && props.connectionId === connectionId
   errorMsg.value = ''
   sending.value = true
+  waitingForConfirmation.value = controlMode.value === 'sbo' || [6, 8].includes(cot.value & 0x3f)
   lastResult.value = null
 
   try {
     const payload: Record<string, unknown> = {
-      connection_id: props.connectionId,
+      connection_id: connectionId,
       ioa: ioa.value,
       common_address: ca.value,
       command_type: commandType.value,
@@ -211,24 +232,30 @@ async function send() {
       payload.bitstring = bitstringValue.value >>> 0
     }
     const result = await invoke<ControlResult>('send_control_command', { request: payload })
+    if (!isCurrentRequest()) return
     lastResult.value = result
-    sending.value = false
-    // Persist on successful send so the user's last good CA / IOA / type /
-    // value combo comes back next time. The dialog stays open so the user
-    // can immediately tweak and send again — `lastResult` shows the OK
-    // indicator beneath the form for confirmation.
-    savePersisted()
+    // Save the values actually sent, even if the dialog's context later changes.
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(savedValues)) } catch { /* ignore */ }
     emit('sent')
   } catch (e) {
+    if (!isCurrentRequest()) return
     errorMsg.value = String(e)
-    sending.value = false
+  } finally {
+    if (isCurrentRequest()) {
+      sending.value = false
+      waitingForConfirmation.value = false
+    }
   }
 }
 
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    emit('close')
+    close()
   } else if (e.key === 'Enter') {
+    // Let native selects, buttons and details handle their own Enter action.
+    const target = e.target as HTMLElement | null
+    if (target?.closest('button, select, summary')) return
+    e.preventDefault()
     send()
   }
 }
@@ -277,10 +304,11 @@ const caSelectValue = computed<number>({
 <template>
   <Teleport to="body">
     <Transition name="dialog-pop">
-    <div v-if="visible" class="modal-backdrop dialog-blur" @mousedown.self="emit('close')" @keydown="handleKeydown">
+    <div v-if="visible" class="modal-backdrop dialog-blur" @mousedown.self="close" @keydown="handleKeydown">
       <div class="modal-box">
         <div class="modal-title">{{ t('control.title') }}</div>
         <div class="modal-body">
+          <fieldset class="form-fields" :disabled="sending">
           <div class="form-row">
             <label class="form-label form-label-half">
               {{ t('control.targetCa') }}
@@ -390,20 +418,25 @@ const caSelectValue = computed<number>({
               </label>
             </div>
           </details>
+          </fieldset>
 
-          <div v-if="errorMsg" class="error-msg">{{ errorMsg }}</div>
+          <div v-if="errorMsg" class="error-msg" role="alert">{{ errorMsg }}</div>
 
-          <div v-if="lastResult" class="result-indicator result-ok">
+          <div v-if="sending" class="result-indicator result-pending" role="status">
+            {{ waitingForConfirmation ? t('control.waitingForConfirmation') : t('control.sending') }}
+          </div>
+
+          <div v-if="lastResult && resultStatus" :class="['result-indicator', resultStatus.confirmed ? 'result-ok' : 'result-unconfirmed']" role="status">
             <span class="result-steps">
               <span v-for="(step, i) in lastResult.steps" :key="i" class="step-dot" :title="step.action">&#9679;</span>
             </span>
-            <span class="result-text">OK {{ lastResult.duration_ms }}ms</span>
+            <span class="result-text">{{ t(resultStatus.label) }} · {{ t(resultStatus.duration, { ms: lastResult.duration_ms }) }}</span>
           </div>
         </div>
         <div class="modal-footer">
-          <AppButton @click="emit('close')">{{ t('common.close') }}</AppButton>
-          <AppButton variant="primary" :disabled="sending" @click="send">
-            {{ sending ? t('control.sending') : t('control.send') }}
+          <AppButton @click="close">{{ t('common.close') }}</AppButton>
+          <AppButton variant="primary" :disabled="sending || !connectionId" @click="send">
+            {{ sending ? (waitingForConfirmation ? t('control.waitingForConfirmation') : t('control.sending')) : t('control.send') }}
           </AppButton>
         </div>
       </div>
@@ -462,6 +495,16 @@ const caSelectValue = computed<number>({
   justify-content: flex-end;
   gap: 8px;
   margin-top: 20px;
+}
+
+.form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .form-label {
@@ -639,6 +682,13 @@ const caSelectValue = computed<number>({
   color: var(--success);
 }
 
+.result-unconfirmed,
+.result-pending {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
 .result-steps {
   display: flex;
   gap: 4px;
@@ -646,7 +696,7 @@ const caSelectValue = computed<number>({
 }
 
 .step-dot {
-  color: var(--success);
+  color: currentColor;
 }
 
 .result-text {

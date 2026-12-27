@@ -3,7 +3,7 @@ use iec104sim_core::config::{MasterConfigFile, MasterSnapshotPoint};
 use iec104sim_core::log_collector::LogCollector;
 use iec104sim_core::log_entry::LogEntry;
 use iec104sim_core::master::{
-    ControlResult, ControlStep, MasterConfig, MasterConnection, Socks5Config, TlsConfig,
+    ControlResult, MasterConfig, MasterConnection, Socks5Config, TlsConfig,
     TlsVersionPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -839,7 +839,7 @@ pub struct RawApduRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlMode {
-    /// 仅执行:单发一条 S/E=0 的执行帧,发完即返回(默认,等同旧"直接执行")。
+    /// 仅执行:单发一条 S/E=0 的执行帧,激活时等待执行确认。
     Execute,
     /// 仅选择:单发一条 S/E=1 的选择帧,不自动跟发执行帧(供调试用)。
     Select,
@@ -904,44 +904,41 @@ pub async fn send_control_command(
         request.command_type, ioa, ca, mode, t_lock.as_millis()
     );
 
-    // 仅执行 / 仅选择: 发一条命令并立即返回(不阻塞等待 ACT_CON)。
-    // sel 决定 S/E 位: 仅选择→true(S/E=1), 仅执行→false(S/E=0)。
+    // Single-frame modes never add another command. Activation/deactivation
+    // waits for the peer confirmation; custom causes report only "sent".
     if mode != ControlMode::Sbo {
+        use iec104sim_core::log_entry::{DetailEvent, FrameLabel};
         let sel = mode == ControlMode::Select;
-        let start = std::time::Instant::now();
-        match request.command_type.as_str() {
+        let (frame, label, kind, value) = match request.command_type.as_str() {
             "single" => {
                 let value = parse_bool(&request.value)?;
-                conn.connection.send_single_command(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                (build_control_frames_single(ca, ioa, value, sel, qu, cot), FrameLabel::SingleCommand,
+                 "single_command", serde_json::json!(value))
             }
             "double" => {
-                let value = request.value.parse::<u8>().map_err(|e| format!("{}", e))?;
-                conn.connection.send_double_command(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                let value = request.value.parse::<u8>().map_err(|e| e.to_string())?;
+                (build_control_frames_double(ca, ioa, value, sel, qu, cot), FrameLabel::DoubleCommand,
+                 "double_command", serde_json::json!(value))
             }
             "step" => {
-                let value = request.value.parse::<u8>().map_err(|e| format!("{}", e))?;
-                conn.connection.send_step_command(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                let value = request.value.parse::<u8>().map_err(|e| e.to_string())?;
+                (build_control_frames_step(ca, ioa, value, sel, qu, cot), FrameLabel::StepCommand,
+                 "step_command", serde_json::json!(value))
             }
             "setpoint_normalized" => {
-                // NVA 直传:value 为原始 16 位 NVA 整数;sel 透传 S/E 位(支持仅选择)。
-                let value = request.value.parse::<i16>().map_err(|e| format!("{}", e))?;
-                conn.connection.send_setpoint_normalized(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                let value = request.value.parse::<i16>().map_err(|e| e.to_string())?;
+                (build_control_frames_setpoint_norm(ca, ioa, value, sel, qu, cot), FrameLabel::SetpointNormalized,
+                 "setpoint_normalized", serde_json::json!(value))
             }
             "setpoint_scaled" => {
-                let value = request.value.parse::<i16>().map_err(|e| format!("{}", e))?;
-                conn.connection.send_setpoint_scaled(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                let value = request.value.parse::<i16>().map_err(|e| e.to_string())?;
+                (build_control_frames_setpoint_scaled(ca, ioa, value, sel, qu, cot), FrameLabel::SetpointScaled,
+                 "setpoint_scaled", serde_json::json!(value))
             }
             "setpoint_float" => {
-                let value = request.value.parse::<f32>().map_err(|e| format!("{}", e))?;
-                let t_send = std::time::Instant::now();
-                conn.connection.send_setpoint_float(ioa, value, sel, ca, qu, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
-                eprintln!("[send_control_command] setpoint_float send_frame={}ms", t_send.elapsed().as_millis());
+                let value = request.value.parse::<f32>().map_err(|e| e.to_string())?;
+                (build_control_frames_setpoint_float(ca, ioa, value, sel, qu, cot), FrameLabel::SetpointFloat,
+                 "setpoint_float", serde_json::json!(value))
             }
             "bitstring" => {
                 if sel {
@@ -950,19 +947,18 @@ pub async fn send_control_command(
                 let value = request.bitstring
                     .or_else(|| parse_u32_value(&request.value))
                     .ok_or_else(|| "bitstring 命令需要提供 32 位数值 (bitstring 字段或 value)".to_string())?;
-                conn.connection.send_bitstring_command(ioa, value, ca, cot).await
-                    .map_err(|e| format!("failed to send command: {}", e))?;
+                (build_control_frame_bitstring(ca, ioa, value, cot), FrameLabel::Bitstring,
+                 "bitstring_command", serde_json::json!(value))
             }
             _ => return Err(format!("unknown command type: {}", request.command_type)),
-        }
-        let action = if sel { "select_sent" } else { "execute_sent" };
-        return Ok(ControlResult {
-            steps: vec![ControlStep {
-                action: action.to_string(),
-                timestamp: chrono::Local::now().format("%H:%M:%S%.3f").to_string(),
-            }],
-            duration_ms: start.elapsed().as_millis() as u64,
-        });
+        };
+        let detail = format!("{} IOA={} val={} sel={} COT={}", request.command_type, ioa, value, sel, cot);
+        let event = DetailEvent {
+            kind: kind.to_string(),
+            payload: serde_json::json!({ "ioa": ioa, "val": value, "select": sel, "qu": qu, "ql": qu, "cot": cot }),
+        };
+        return conn.connection.send_control_frame_with_confirmation(frame, &detail, label, ca, Some(event))
+            .await.map_err(|e| e.to_string());
     }
 
     // SbO mode: delegate to send_control_with_sbo_event
@@ -1212,6 +1208,14 @@ fn build_control_frames_setpoint_float(ca: u16, ioa: u32, value: f32, select: bo
     vec![0x68, 0x12, 0x00, 0x00, 0x00, 0x00, 50, 0x01, cot, 0x00,
          ca_bytes[0], ca_bytes[1], ioa_bytes[0], ioa_bytes[1], ioa_bytes[2],
          val_bytes[0], val_bytes[1], val_bytes[2], val_bytes[3], qos]
+}
+
+fn build_control_frame_bitstring(ca: u16, ioa: u32, value: u32, cot: u8) -> Vec<u8> {
+    let mut frame = vec![0x68, 0x11, 0, 0, 0, 0, 51, 1, cot, 0];
+    frame.extend_from_slice(&ca.to_le_bytes());
+    frame.extend_from_slice(&ioa.to_le_bytes()[..3]);
+    frame.extend_from_slice(&value.to_le_bytes());
+    frame
 }
 
 // ---------------------------------------------------------------------------
