@@ -89,6 +89,7 @@ export interface ControlCommandRequest {
   command_type: CommandType
   value: string
   select?: boolean
+  control_mode?: 'execute' | 'select' | 'sbo'
   qualifier?: number
   cot?: number
   bitstring?: number
@@ -178,7 +179,7 @@ export function getControlConfig(category: string): ControlConfig | null {
         commandType: 'setpoint_normalized',
         label: t('control.cmdSetNorm'),
         widget: 'slider',
-        min: -1.0, max: 1.0, step: 0.001,
+        min: -32768, max: 32767, step: 1,
       }
     case 'scaled_measured':
       return {

@@ -872,10 +872,42 @@ pub struct RawSendResult {
     pub timestamp: String,
 }
 
-fn default_qualifier(command_type: &str) -> u8 {
-    // 0 means "no additional definition" for QU, and "default" for QL.
-    let _ = command_type;
-    0
+// Validate before the frame builders narrow the IOA to three bytes or mask
+// qualifiers. Both direct and select-before-operate use this boundary.
+fn validate_control_request(request: &ControlCommandRequest) -> Result<(), String> {
+    if request.ioa > 0xFF_FFFF {
+        return Err("IOA 超出范围 (0..16777215)".into());
+    }
+    if !(1..=65534).contains(&request.common_address) {
+        return Err("CA 超出范围 (1..65534)".into());
+    }
+    if request.cot.is_some_and(|cot| cot > 63) {
+        return Err("COT 超出范围 (0..63)".into());
+    }
+    let qualifier = request.qualifier.unwrap_or_default();
+    match request.command_type.as_str() {
+        "single" | "double" | "step" if qualifier > 31 => Err("QU 超出范围 (0..31)".into()),
+        "setpoint_normalized" | "setpoint_scaled" | "setpoint_float" if qualifier > 127 => {
+            Err("QL 超出范围 (0..127)".into())
+        }
+        "setpoint_float" if !request.value.parse::<f32>().is_ok_and(f32::is_finite) => {
+            Err("浮点设定值必须是有限的 32 位浮点数".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn control_bitstring(request: &ControlCommandRequest) -> Result<u32, String> {
+    // Older callers can send either field. If both are present, never allow
+    // an unsigned conversion in the UI to silently change the entered value.
+    if request.value.trim().is_empty() {
+        return request.bitstring.ok_or_else(|| "位串不能为空".into());
+    }
+    let value = parse_u32_value(&request.value).ok_or("位串超出范围 (0..4294967295)")?;
+    if request.bitstring.is_some_and(|bits| bits != value) {
+        return Err("位串值与输入不一致".into());
+    }
+    Ok(value)
 }
 
 #[tauri::command]
@@ -883,6 +915,7 @@ pub async fn send_control_command(
     state: State<'_, AppState>,
     request: ControlCommandRequest,
 ) -> Result<ControlResult, String> {
+    validate_control_request(&request)?;
     let t0 = std::time::Instant::now();
     let connections = state.connections.read().await;
     let t_lock = t0.elapsed();
@@ -893,11 +926,8 @@ pub async fn send_control_command(
     let mode = resolve_control_mode(request.control_mode.as_deref(), request.select);
     let ca = request.common_address;
     let ioa = request.ioa;
-    let qu = request
-        .qualifier
-        .unwrap_or_else(|| default_qualifier(&request.command_type));
-    // COT 字节低 6 位为 cause(bit6/7 为 negative/test);mask 防前端传入非法值(如 255)污染帧。
-    let cot = request.cot.unwrap_or(6) & 0x3F;
+    let qu = request.qualifier.unwrap_or_default();
+    let cot = request.cot.unwrap_or(6);
 
     eprintln!(
         "[send_control_command] enter type={} ioa={} ca={} mode={:?} | connections_read_lock={}ms",
@@ -944,9 +974,7 @@ pub async fn send_control_command(
                 if sel {
                     return Err("位串命令 (C_BO_NA_1) 无 S/E 位,不支持「仅选择」,请改用「仅执行」".to_string());
                 }
-                let value = request.bitstring
-                    .or_else(|| parse_u32_value(&request.value))
-                    .ok_or_else(|| "bitstring 命令需要提供 32 位数值 (bitstring 字段或 value)".to_string())?;
+                let value = control_bitstring(&request)?;
                 (build_control_frame_bitstring(ca, ioa, value, cot), FrameLabel::Bitstring,
                  "bitstring_command", serde_json::json!(value))
             }
@@ -1965,6 +1993,56 @@ mod tests {
         assert_eq!(resolve_control_mode(None, None), ControlMode::Execute);
         // 未知字符串回退看 select
         assert_eq!(resolve_control_mode(Some("bogus"), Some(true)), ControlMode::Sbo);
+    }
+
+    #[test]
+    fn control_fields_are_checked_before_narrowing() {
+        let mut request: ControlCommandRequest = serde_json::from_value(serde_json::json!({
+            "connection_id": "c1", "common_address": 65534, "ioa": 16777215,
+            "command_type": "single", "value": "true", "qualifier": 31, "cot": 63
+        })).unwrap();
+        validate_control_request(&request).unwrap();
+        for ioa in [16777216, 16777217, u32::MAX] {
+            request.ioa = ioa;
+            assert!(validate_control_request(&request).is_err());
+        }
+        request.ioa = 0;
+        for ca in [0, 65535] {
+            request.common_address = ca;
+            assert!(validate_control_request(&request).is_err());
+        }
+        request.common_address = 1;
+        request.cot = Some(64);
+        assert!(validate_control_request(&request).is_err());
+        request.cot = None;
+        request.qualifier = Some(32);
+        assert!(validate_control_request(&request).is_err());
+        request.command_type = "setpoint_float".into();
+        request.value = "50.025".into();
+        request.qualifier = Some(128);
+        assert!(validate_control_request(&request).is_err());
+        request.qualifier = Some(127);
+        validate_control_request(&request).unwrap();
+        request.value = "1e100".into();
+        assert!(validate_control_request(&request).is_err());
+    }
+
+    #[test]
+    fn bitstring_rejects_wrapped_or_conflicting_values() {
+        let mut request: ControlCommandRequest = serde_json::from_value(serde_json::json!({
+            "connection_id": "c1", "common_address": 1, "ioa": 104,
+            "command_type": "bitstring", "value": "0xFFFFFFFF", "bitstring": u32::MAX
+        })).unwrap();
+        assert_eq!(control_bitstring(&request).unwrap(), u32::MAX);
+        for invalid in ["-1", "4294967296", "1.5", "1"] {
+            request.value = invalid.into();
+            assert!(control_bitstring(&request).is_err());
+        }
+        request.value.clear();
+        assert_eq!(control_bitstring(&request).unwrap(), u32::MAX);
+        request.bitstring = None;
+        request.value = "0x00FF0000".into();
+        assert_eq!(control_bitstring(&request).unwrap(), 16711680);
     }
 
     #[test]

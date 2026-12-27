@@ -216,20 +216,36 @@ const CASES = [
     commands: { parse_frame_full: parsedFrame },
   },
   {
+    name: 'NewConnectionModal',
+    app: 'master',
+    module: '/src/components/NewConnectionModal.vue',
+    props: {},
+    provideDialog: true,
+    box: '.modal-box',
+    title: '.modal-title',
+    primary: '.modal-footer .app-btn-primary',
+    body: '.modal-body',
+    expectOverflow: true,
+    async act(page) {
+      await clickAll(page, '.proto-summary')
+      await clickAll(page, '.tls-toggle input[type="checkbox"]')
+    },
+  },
+  {
     name: 'ControlDialog',
     app: 'master',
     module: '/src/components/ControlDialog.vue',
     props: { connectionId: 'c1', commonAddress: 1, prefillIoa: 101, prefillCommandType: 'setpoint_float' },
     box: '.modal-box',
     title: '.modal-title',
-    primary: '.modal-footer .btn-primary',
+    primary: '.modal-footer .app-btn-primary',
     body: '.modal-body',
     expectOverflow: true,
     commands: { list_connections: [masterConn], send_control_command: { __throw: LONG_ERR } },
     // 展开高级区 + 触发错误提示 -> setpoint 形态下最高的一版
     async act(page) {
       await clickAll(page, '.advanced-summary')
-      await clickAll(page, '.modal-footer .btn-primary')
+      await clickAll(page, '.modal-footer .app-btn-primary')
       await page.waitForSelector('.error-msg', { state: 'attached', timeout: 3000 })
     },
   },
@@ -240,7 +256,7 @@ const CASES = [
     props: { connectionId: 'c1' },
     box: '.modal-box',
     title: '.modal-title',
-    primary: '.modal-footer .btn-primary',
+    primary: '.modal-footer .app-btn-primary',
     body: '.modal-body',
     expectOverflow: true,
     commands: {
@@ -253,8 +269,8 @@ const CASES = [
     // 填报文 -> 解析预览 -> 发送(渲染出结果块),把模板按钮下面的内容全撑开
     async act(page) {
       await setFieldValue(page, '.modal-body .hex-area', '68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14')
-      await clickAll(page, '.preview-row .btn-secondary')
-      await clickAll(page, '.modal-footer .btn-primary')
+      await clickAll(page, '.preview-row .app-btn-secondary')
+      await clickAll(page, '.modal-footer .app-btn-primary')
       await page.waitForSelector('.result-ok', { state: 'attached', timeout: 3000 })
     },
   },
@@ -302,6 +318,8 @@ async function mountDialog(cfg) {
     app.provide(d.dialogKey, { showAlert: d.showAlert, showConfirm: d.showConfirm, showPrompt: d.showPrompt })
   }
   app.provide('refreshTree', () => {})
+  app.provide('selectedConnectionId', vue.ref(null))
+  app.provide('selectedConnectionState', vue.ref('Disconnected'))
   app.mount(host)
   window.__dlgOpen = async () => { visible.value = true; await vue.nextTick() }
   await window.__dlgOpen()

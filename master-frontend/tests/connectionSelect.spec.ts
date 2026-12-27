@@ -16,7 +16,7 @@ interface AppVm {
   selectedPoints: unknown[]
   workspaceEpoch: number
   handleConnectionSelect: (id: string, state: string) => void
-  handleCategorySelect: (connId: string, category: string, ca: number | null) => void
+  handleCategorySelect: (connId: string, category: string, ca: number | null, state: string) => void
   handlePointSelect: (points: unknown[]) => void
   handleConnectionDeleted: (id: string) => void
   resetWorkspaceView: () => void
@@ -29,8 +29,18 @@ describe('App.handleConnectionSelect 分类筛选稳定 (4.5)', () => {
     vm = wrapper.vm as unknown as AppVm
   })
 
+  it('跨连接直接选择分类同步状态并清空原连接的点位', () => {
+    vm.handleConnectionSelect('conn-A', 'Connected')
+    vm.handlePointSelect([{ ioa: 1 }])
+    vm.handleCategorySelect('conn-B', 'single_point', 2, 'Disconnected')
+    expect(vm.selectedConnectionId).toBe('conn-B')
+    expect(vm.selectedConnectionState).toBe('Disconnected')
+    expect(vm.selectedCA).toBe(2)
+    expect(vm.selectedPoints).toEqual([])
+  })
+
   it('点击当前已选连接节点不清空 selectedCategory', () => {
-    vm.handleCategorySelect('conn-A', '单点', 1)
+    vm.handleCategorySelect('conn-A', '单点', 1, 'Connected')
     expect(vm.selectedCategory).toBe('单点')
 
     vm.handleConnectionSelect('conn-A', 'Connected') // 同一连接,changed=false
@@ -39,14 +49,14 @@ describe('App.handleConnectionSelect 分类筛选稳定 (4.5)', () => {
   })
 
   it('切换到不同连接才清空 selectedCategory', () => {
-    vm.handleCategorySelect('conn-A', '单点', 1)
+    vm.handleCategorySelect('conn-A', '单点', 1, 'Connected')
     vm.handleConnectionSelect('conn-B', 'Connected') // 不同连接,changed=true
     expect(vm.selectedCategory).toBeNull()
     expect(vm.selectedCA).toBeNull()
   })
 
   it('全量加载后清空旧选择并为每次加载切换工作区世代', () => {
-    vm.handleCategorySelect('conn-A', 'single_point', 1)
+    vm.handleCategorySelect('conn-A', 'single_point', 1, 'Connected')
     vm.handleConnectionSelect('conn-A', 'Connected')
     vm.handlePointSelect([{ ioa: 1 }])
     const initialEpoch = vm.workspaceEpoch
@@ -67,7 +77,7 @@ describe('App.handleConnectionSelect 分类筛选稳定 (4.5)', () => {
   })
 
   it('删除当前连接后清空所有选择，删除其他连接保留当前视图', () => {
-    vm.handleCategorySelect('conn-A', 'single_point', 1)
+    vm.handleCategorySelect('conn-A', 'single_point', 1, 'Connected')
     vm.handleConnectionSelect('conn-A', 'Connected')
     vm.handlePointSelect([{ ioa: 1 }])
     vm.handleConnectionDeleted('conn-B')

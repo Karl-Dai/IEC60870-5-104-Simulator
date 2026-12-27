@@ -115,11 +115,11 @@ async function performConnectionListLoad(generation: number) {
       id: c.id,
       label: `${c.target_address}:${c.port}`,
     }))
-    // Auto-select: prefer the currently selected connection in the tree
-    if (selectedConnectionId.value && conns.some(c => c.id === selectedConnectionId.value)) {
-      selectedConnId.value = selectedConnectionId.value
-    } else if (!conns.some(c => c.id === selectedConnId.value)) {
-      selectedConnId.value = connectionList.value[0]?.id ?? ''
+    // Polling refreshes the options only. Keep a manual logging target until
+    // the user changes the tree selection or the target is removed.
+    if (!conns.some(c => c.id === selectedConnId.value)) {
+      selectedConnId.value = conns.find(c => c.id === selectedConnectionId.value)?.id
+        ?? connectionList.value[0]?.id ?? ''
     }
   } catch (_e) { /* ignore */ }
 }
@@ -467,9 +467,7 @@ function stopAutoRefresh() {
 
 // When the selected connection in the tree changes, auto-select it in log panel
 watch(selectedConnectionId, (newId) => {
-  if (newId && connectionList.value.some(c => c.id === newId)) {
-    selectedConnId.value = newId
-  }
+  if (newId) selectedConnId.value = newId
 })
 
 watch(() => props.expanded, async (expanded) => {

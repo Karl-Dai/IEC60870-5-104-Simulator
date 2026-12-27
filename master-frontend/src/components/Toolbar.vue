@@ -14,8 +14,10 @@ import LangSwitch from '@shared/components/LangSwitch.vue'
 import ThemeSwitch from '@shared/components/ThemeSwitch.vue'
 import VersionBadge from '@shared/components/VersionBadge.vue'
 import { useI18n } from '@shared/i18n'
+import type { ConnectionInfo } from '../types'
 
 const { t } = useI18n()
+const emit = defineEmits<{ (e: 'connection-deleted', id: string): void }>()
 
 const { showAlert, showConfirm } = inject<{
   showAlert: typeof ShowAlert
@@ -179,19 +181,28 @@ async function disconnectMaster() {
   }
 }
 
+const deleting = ref(false)
 async function deleteMaster() {
   const connectionId = selectedConnectionId.value
-  if (!connectionId) return
+  if (!connectionId || deleting.value) return
+  deleting.value = true
   try {
+    const connections = await invoke<ConnectionInfo[]>('list_connections')
+    const conn = connections.find(c => c.id === connectionId)
+    if (!conn || selectedConnectionId.value !== connectionId) return
+    const confirmed = await showConfirm(t('tree.confirmDeleteConnection', {
+      connection: `${conn.target_address}:${conn.port}`,
+    }))
+    if (!confirmed || selectedConnectionId.value !== connectionId) return
     await invoke('delete_connection', { id: connectionId })
-    if (selectedConnectionId.value !== connectionId) return
-    selectedConnectionId.value = null
-    selectedConnectionState.value = 'Disconnected'
+    emit('connection-deleted', connectionId)
     refreshTree()
   } catch (e) {
     if (selectedConnectionId.value === connectionId) {
       await showAlert(String(e))
     }
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -426,7 +437,7 @@ const menus = computed(() => [
   { id: 'connection', label: t('toolbar.menuConnection'), items: [
     { id: 'new-connection', label: t('toolbar.newConnection'), action: openNewConnection },
     { id: 'edit-connection', label: t('toolbar.editConnection'), disabled: !hasConnection(), action: editSelectedConnection },
-    { id: 'delete-connection', label: t('toolbar.delete'), disabled: !hasConnection(), danger: true, separator: true, action: deleteMaster },
+    { id: 'delete-connection', label: t('toolbar.delete'), disabled: !hasConnection() || deleting.value, danger: true, separator: true, action: deleteMaster },
   ] },
   { id: 'commands', label: t('toolbar.menuCommands'), items: [
     ...(['gi', 'stop-gi', 'counter', 'stop-counter'] as CACommand[]).map(command => ({

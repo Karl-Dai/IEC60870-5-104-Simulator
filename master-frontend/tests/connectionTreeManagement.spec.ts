@@ -65,6 +65,13 @@ describe('ConnectionTree management', () => {
     return invokeMock.mock.calls.filter(([command]) => command === 'delete_connection')
   }
 
+  it('includes the current connection state when selecting a category', async () => {
+    rows[1].state = 'Disconnected'
+    const tree = await render()
+    await tree.findAll('.tree-node-group')[1].find('.tree-child').trigger('click')
+    expect(tree.emitted('category-select')).toEqual([['2', 'single_point', null, 'Disconnected']])
+  })
+
   it('collapses every level, keeps it collapsed on refresh, and expands every CA again', async () => {
     await render()
     expect(wrapper!.findAll('.tree-child')).toHaveLength(32)

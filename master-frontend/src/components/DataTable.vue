@@ -13,6 +13,8 @@ import MultiSelectActions from '@shared/components/MultiSelectActions.vue'
 import { useI18n, localizeCategoryLabel } from '@shared/i18n'
 import { formatDataPointValue, normalizeDoublePointCode } from '@shared/utils/dataPointValue'
 import { formatAsduTypeWithId } from '@shared/utils/asduType'
+import { controlResultStatus } from '../utils/controlResult'
+import { controlValidationError } from '../utils/controlValidation'
 
 const { t } = useI18n()
 
@@ -121,8 +123,10 @@ async function fetchData(workspace = workspaceGeneration) {
       // 按 CA 分组记录本批次有变化的 category，否则 CA=1 收到一条变位会让
       // CA=2/3 同名 category 节点也跟着 flash 黄。
       const catsByCa = new Map<number, Set<string>>()
+      let selectionChanged = false
       for (const p of resp.points) {
         const k = pointKey(p)
+        if (selectedKeys.value.has(k)) selectionChanged = true
         const old = dataMap.get(k)
         if (!old || old.value !== p.value) {
           markChanged(k)
@@ -133,6 +137,7 @@ async function fetchData(workspace = workspaceGeneration) {
         dataMap.set(k, p)
       }
       updateDisplay()
+      if (selectionChanged) emitSelectedPoints()
       if (catsByCa.size > 0 && currentConnId) {
         const existing = changedCategories.value.get(currentConnId) ?? new Map<number, Set<string>>()
         const merged = new Map(existing)
@@ -208,6 +213,9 @@ function initConnection(connId: string) {
 }
 
 onMounted(() => {
+  document.addEventListener('pointerdown', dismissOutsideMenu, true)
+  document.addEventListener('keydown', dismissOnEscape)
+  window.addEventListener('blur', hideContextMenu)
   if (selectedConnectionId.value) {
     initConnection(selectedConnectionId.value)
   }
@@ -215,6 +223,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true
+  document.removeEventListener('pointerdown', dismissOutsideMenu, true)
+  document.removeEventListener('keydown', dismissOnEscape)
+  window.removeEventListener('blur', hideContextMenu)
   workspaceGeneration++
   requestGeneration++
   fetchPendingWorkspace = null
@@ -251,7 +262,9 @@ watch(dataRefreshKey, () => { void fetchData(workspaceGeneration) })
 // 切换 CA/分类/搜索 → 列表内容整体替换,必须把滚动归零。否则在大列表(如 CA1
 // 单点 5278 条)滚到下方后切到小列表(CA2 单点 21 条),残留的 scrollTop 让
 // visibleStart 越过新列表末尾,slice 返回空 → 表格全空白(计数却仍显示 21)。
-watch([selectedCA, selectedCategory, searchFilter], () => {
+watch([selectedConnectionId, selectedCA, selectedCategory, searchFilter], () => {
+  hideContextMenu()
+  lastClickedIndex.value = -1
   scrollTop.value = 0
   nextTick(() => { if (scrollContainer.value) scrollContainer.value.scrollTop = 0 })
 })
@@ -301,6 +314,7 @@ const visibleRows = computed(() => filteredPoints.value.slice(visibleStart.value
 const offsetY = computed(() => visibleStart.value * ROW_HEIGHT)
 
 function onScroll(e: Event) {
+  hideContextMenu()
   const el = e.target as HTMLElement
   scrollTop.value = el.scrollTop
   containerHeight.value = el.clientHeight
@@ -410,12 +424,13 @@ const pointCountLabel = computed(() => {
 })
 
 // === Right-click context menu ===
-const contextMenu = ref<{ visible: boolean; x: number; y: number; point: ReceivedDataPointInfo | null }>({
-  visible: false, x: 0, y: 0, point: null
-})
+const menuElement = ref<HTMLElement | null>(null)
+const contextMenu = shallowRef<{
+  connectionId: string; x: number; y: number; point: ReceivedDataPointInfo
+} | null>(null)
 
 const ctxControlConfig = computed(() => {
-  if (!contextMenu.value.point) return null
+  if (!contextMenu.value) return null
   return getControlConfig(contextMenu.value.point.category)
 })
 
@@ -423,22 +438,29 @@ function handleRowContextMenu(localIdx: number, event: MouseEvent) {
   event.preventDefault()
   const globalIdx = visibleStart.value + localIdx
   const point = filteredPoints.value[globalIdx]
-  if (!point) return
-  contextMenu.value = { visible: true, x: event.clientX, y: event.clientY, point }
+  if (!point || !currentConnId || currentConnId !== selectedConnectionId.value) return
+  contextMenu.value = { connectionId: currentConnId, x: event.clientX, y: event.clientY, point }
 }
 
 function hideContextMenu() {
-  contextMenu.value.visible = false
+  contextMenu.value = null
+}
+
+function dismissOutsideMenu(e: Event) {
+  if (contextMenu.value && !menuElement.value?.contains(e.target as Node)) hideContextMenu()
+}
+
+function dismissOnEscape(e: KeyboardEvent) {
+  if (e.key === 'Escape') hideContextMenu()
 }
 
 function enterMultiSelect() {
-  const point = contextMenu.value.point
+  const point = contextMenu.value?.point
+  if (!point || contextMenu.value?.connectionId !== selectedConnectionId.value) return
   multiSelectMode.value = true
-  if (point) {
-    selectedKeys.value = new Set([pointKey(point)])
-    lastClickedIndex.value = filteredPoints.value.indexOf(point)
-    emitSelectedPoints()
-  }
+  selectedKeys.value = new Set([pointKey(point)])
+  lastClickedIndex.value = filteredPoints.value.indexOf(point)
+  emitSelectedPoints()
   hideContextMenu()
 }
 
@@ -448,25 +470,38 @@ function exitMultiSelect() {
   hideContextMenu()
 }
 
+const ctxCommand = shallowRef<{ target: string; result?: ControlResult; error?: string } | null>(null)
+const ctxPending = computed(() => !!ctxCommand.value && !ctxCommand.value.result && !ctxCommand.value.error)
+const ctxStatus = computed(() => ctxCommand.value?.result && controlResultStatus(ctxCommand.value.result))
+watch(ctxCommand, (command, _, onCleanup) => {
+  if (!command?.result) return
+  const timer = window.setTimeout(() => { ctxCommand.value = null }, 5000)
+  onCleanup(() => clearTimeout(timer))
+})
+
 async function ctxSendCommand(value: string, selectMode: boolean = false) {
-  const point = contextMenu.value.point
-  if (!point || !selectedConnectionId.value || !ctxControlConfig.value) return
+  const menu = contextMenu.value
+  if (!menu || menu.connectionId !== selectedConnectionId.value || !ctxControlConfig.value || ctxPending.value) return
+  const point = menu.point
+  const request = {
+    connection_id: menu.connectionId,
+    ioa: point.ioa,
+    common_address: point.common_address,
+    command_type: ctxControlConfig.value.commandType,
+    value,
+    select: selectMode,
+  }
   hideContextMenu()
+  const target = `CA ${point.common_address} · IOA ${point.ioa}`
+  const error = controlValidationError(request)
+  const command = { target, error }
+  ctxCommand.value = command
+  if (error) return
   try {
-    // The point now carries its own CA (the station that sent it), so the
-    // control command targets the correct station even in multi-CA setups.
-    await invoke<ControlResult>('send_control_command', {
-      request: {
-        connection_id: selectedConnectionId.value,
-        ioa: point.ioa,
-        common_address: point.common_address,
-        command_type: ctxControlConfig.value.commandType,
-        value: value,
-        select: selectMode,
-      }
-    })
+    const result = await invoke<ControlResult>('send_control_command', { request })
+    if (ctxCommand.value === command) ctxCommand.value = { target, result }
   } catch (e) {
-    console.warn('Control command failed:', e)
+    if (ctxCommand.value === command) ctxCommand.value = { target, error: String(e) }
   }
 }
 
@@ -481,9 +516,14 @@ const controlDialogIoa = ref<number | null>(null)
 const controlDialogCA = ref<number>(1)
 const controlDialogType = ref<CommandType | null>(null)
 
+watch([selectedConnectionId, selectedCA, selectedCategory], () => {
+  showControlDialog.value = false
+  ctxCommand.value = null
+})
+
 function ctxOpenControlDialog() {
-  const point = contextMenu.value.point
-  if (!point) return
+  const point = contextMenu.value?.point
+  if (!point || contextMenu.value?.connectionId !== selectedConnectionId.value) return
   controlDialogIoa.value = point.ioa
   controlDialogCA.value = point.common_address
   const config = ctxControlConfig.value
@@ -495,7 +535,7 @@ function ctxOpenControlDialog() {
 // Helper: check if option matches current value for marking
 // optValue is the string from CONTROL_CONFIG options; cv is the point's value string
 function isCtxActiveOption(optValue: string): boolean {
-  const point = contextMenu.value.point
+  const point = contextMenu.value?.point
   const cv = point?.value?.toLowerCase() ?? ''
   // Single point: value='true' => 'on', value='false' => 'off'
   if (optValue === 'true') return cv === 'on'
@@ -540,6 +580,13 @@ function isCtxActiveOption(optValue: string): boolean {
           @exit="exitMultiSelect"
         />
         <span class="point-count">{{ pointCountLabel }}</span>
+      </div>
+      <div v-if="ctxCommand" class="ctx-result" :role="ctxCommand.error ? 'alert' : 'status'">
+        <span>{{ ctxCommand.target }} ·
+          <template v-if="ctxCommand.result && ctxStatus">{{ t(ctxStatus.label) }} · {{ t(ctxStatus.duration, { ms: ctxCommand.result.duration_ms }) }}</template>
+          <template v-else>{{ ctxCommand.error || t('control.waitingForConfirmation') }}</template>
+        </span>
+        <button v-if="!ctxPending" type="button" :aria-label="t('common.close')" @click="ctxCommand = null">×</button>
       </div>
 
       <EmptyState
@@ -617,7 +664,7 @@ function isCtxActiveOption(optValue: string): boolean {
     </template>
 
     <!-- Right-click context menu -->
-    <div v-if="contextMenu.visible" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }" @click.stop>
+    <div v-if="contextMenu" ref="menuElement" class="context-menu" :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }" @click.stop>
       <div class="ctx-item" @click="multiSelectMode ? exitMultiSelect() : enterMultiSelect()">
         {{ multiSelectMode ? t('table.exitMultiSelect') : t('table.enterMultiSelect') }}
       </div>
@@ -628,6 +675,7 @@ function isCtxActiveOption(optValue: string): boolean {
           v-for="opt in ctxControlConfig.options"
           :key="opt.value"
           :class="['ctx-item', { 'ctx-active': isCtxActiveOption(opt.value) }]"
+          :aria-disabled="ctxPending"
           @click="ctxSendCommand(opt.value)"
         >
           {{ isCtxActiveOption(opt.value) ? '&#9679; ' : '&#9675; ' }}{{ opt.label }}
@@ -638,6 +686,7 @@ function isCtxActiveOption(optValue: string): boolean {
           v-for="opt in ctxControlConfig.options"
           :key="'sbo-' + opt.value"
           class="ctx-item ctx-sub"
+          :aria-disabled="ctxPending"
           @click="ctxSendCommand(opt.value, true)"
         >
           SbO: {{ opt.label }}
@@ -676,17 +725,18 @@ function isCtxActiveOption(optValue: string): boolean {
 .data-table-container { display: flex; flex-direction: column; height: 100%; }
 
 .table-header {
-  display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; background: var(--bg-panel);
 }
 .header-title { font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 /* AppInput 自带主题化外观，这里只保留在工具条中的布局约束。 */
-.search-input { flex: 1; max-width: 200px; margin-left: auto; }
+.search-input { flex: 1; min-width: 112px; max-width: 200px; margin-left: auto; }
 .point-count { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 
-.table-scroll { flex: 1; overflow-y: auto; }
-.table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
-.table thead { position: sticky; top: 0; z-index: 2; }
+.table-scroll { flex: 1; overflow: auto; }
+/* Keep a value column even when the two side panels leave a narrow viewport. */
+.table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+.table-scroll > .table { position: sticky; top: 0; z-index: 2; }
 .table th {
   background: var(--bg-panel); color: var(--text-muted); font-weight: 500;
   padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border-subtle);
@@ -734,6 +784,19 @@ function isCtxActiveOption(optValue: string): boolean {
 .col-timestamp { font-family: var(--font-mono); width: 120px; color: var(--text-muted); }
 
 /* Context menu */
+.ctx-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  background: var(--bg-raised);
+}
+.ctx-result[role="alert"] { color: var(--danger); }
+.ctx-result button { color: inherit; border: 0; background: transparent; cursor: pointer; }
+.ctx-item[aria-disabled="true"] { opacity: 0.5; cursor: wait; }
 .context-menu {
   position: fixed;
   background: var(--bg-raised);

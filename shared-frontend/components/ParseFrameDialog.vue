@@ -25,7 +25,7 @@ const TEMPLATES: { label: string; hex: string }[] = [
   { label: 'TESTFR act',  hex: '68 04 43 00 00 00' },
   { label: 'S-Frame RSN=0', hex: '68 04 01 00 00 00' },
   { label: 'GI act',       hex: '68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14' },
-  { label: 'M_ME_NC_1',    hex: '68 10 00 00 00 00 0D 01 03 00 01 00 01 00 00 00 00 C0 3F 00' },
+  { label: 'M_ME_NC_1',    hex: '68 12 00 00 00 00 0D 01 03 00 01 00 01 00 00 00 00 C0 3F 00' },
 ]
 
 watch(() => props.visible, (v) => {

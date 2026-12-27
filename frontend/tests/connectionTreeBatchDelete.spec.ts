@@ -47,6 +47,17 @@ const mutations = () => invoke.mock.calls.filter(([command]) => command === 'del
 async function deleteSelected() { await wrapper.get('.batch-delete').trigger('click'); await flushPromises() }
 
 describe('batch deletion', () => {
+  it.each([0, 1])('clears the current view only when the selected station is removed (index %i)', async (index) => {
+    await wrapper.get('.tree-header button').trigger('click')
+    await wrapper.findAll('.station-node')[index].trigger('contextmenu')
+    await wrapper.get('.context-menu-item.danger').trigger('click')
+    await flushPromises()
+    expect(mutations()).toEqual([['remove_station', { serverId: 'a', commonAddress: index + 1 }]])
+    expect(selectedCA.value).toBe(index === 0 ? null : 1)
+    expect(selectedServerId.value).toBe(index === 0 ? null : 'a')
+    expect(wrapper.emitted('selection-cleared')?.length ?? 0).toBe(index === 0 ? 1 : 0)
+  })
+
   it('requires a selection and cancellation leaves all data untouched', async () => {
     expect(wrapper.get('.batch-delete').attributes('disabled')).toBeDefined()
     await wrapper.findAll('.server-node input')[0].setValue(true)

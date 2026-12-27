@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, shallowMount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import App from '../src/App.vue'
 import DataTable from '../src/components/DataTable.vue'
 import ValuePanel from '../src/components/ValuePanel.vue'
@@ -12,6 +12,42 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve([])
 describe('Master/Slave layout consistency', () => {
   beforeEach(() => {
     localStorage.clear()
+  })
+  const initialSize = { innerWidth: window.innerWidth, innerHeight: window.innerHeight }
+  afterEach(() => { Object.assign(window, initialSize) })
+
+  it('reserves table space on startup and resize without overwriting the wide-screen layout', async () => {
+    localStorage.setItem('iec104master.layout.treeWidth', '480')
+    localStorage.setItem('iec104master.layout.panelWidth', '600')
+    localStorage.setItem('iec104.logPanel.height', '840')
+    Object.assign(window, { innerWidth: 800, innerHeight: 600 })
+    const wrapper = shallowMount(App)
+    const [tree, panel, log] = wrapper.findAllComponents(Splitter)
+    const sides = () => tree!.props('modelValue') + panel!.props('modelValue')
+    expect(sides()).toBe(472)
+    expect(log!.props('modelValue')).toBe(420)
+    expect(tree!.props('max')).toBe(tree!.props('modelValue'))
+    expect(panel!.props('max')).toBe(panel!.props('modelValue'))
+
+    Object.assign(window, { innerWidth: 1600, innerHeight: 1200 })
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(sides()).toBe(1080)
+    expect(log!.props('modelValue')).toBe(840)
+    expect(log!.props('max')).toBe(840)
+
+    Object.assign(window, { innerWidth: 800, innerHeight: 600 })
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(sides()).toBe(472)
+    expect(log!.props('max')).toBe(420)
+    expect(localStorage.getItem('iec104master.layout.panelWidth')).toBe('600')
+    const panelSize = panel!.props('modelValue')
+    tree!.vm.$emit('update:modelValue', 180)
+    await nextTick()
+    expect(panel!.props('modelValue')).toBe(panelSize)
+    expect(localStorage.getItem('iec104master.layout.treeWidth')).toBe('180')
+    wrapper.unmount()
   })
 
   it('uses the shared persisted left, right, and log splitters', () => {

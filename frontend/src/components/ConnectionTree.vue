@@ -115,6 +115,13 @@ function exitBatchMode() {
   batchMode.value = false
   checkedKeys.value = new Set()
 }
+function clearDeletedSelection(serverId: string, ca: number | null) {
+  if (selectedServerId.value !== serverId || (ca !== null && selectedCA.value !== ca)) return
+  selectedServerId.value = null
+  selectedCA.value = null
+  selectedCategory.value = null
+  emit('selection-cleared')
+}
 async function deleteBatch() {
   if (batchBusy.value || batchTargets.value.length === 0) return
   const targets = batchTargets.value.map(target => ({ ...target }))
@@ -144,12 +151,7 @@ async function deleteBatch() {
             if (JSON.parse(key)[0] === target.id) checkedKeys.value.delete(key)
           }
         }
-        if (selectedServerId.value === target.id && (target.ca === null || selectedCA.value === target.ca)) {
-          selectedServerId.value = null
-          selectedCA.value = null
-          selectedCategory.value = null
-          emit('selection-cleared')
-        }
+        clearDeletedSelection(target.id, target.ca)
       } catch (error) {
         failures.push(`${target.label}: ${String(error)}`)
       } finally {
@@ -383,12 +385,11 @@ async function ctxDeleteServer() {
   const message = serverState === 'Running'
     ? t('tree.confirmDeleteRunningServer', { server: label })
     : t('tree.confirmDeleteServer', { server: label })
-  if (!(await showConfirm(message))) return
+  if (!(await showConfirm(message)) || runtimeRefreshStopped) return
   try {
     await invoke('delete_server', { id: serverId })
-    if (selectedServerId.value === serverId) {
-      selectedServerId.value = null
-    }
+    if (runtimeRefreshStopped) return
+    clearDeletedSelection(serverId, null)
     await loadTree()
   } catch (e) {
     await showAlert(String(e))
@@ -398,12 +399,14 @@ async function ctxDeleteServer() {
 async function ctxDeleteStation() {
   const { serverId, ca } = contextMenu.value
   closeContextMenu()
-  if (!(await showConfirm(t('tree.confirmDeleteStation', { ca })))) return
+  if (!(await showConfirm(t('tree.confirmDeleteStation', { ca }))) || runtimeRefreshStopped) return
   try {
     await invoke('remove_station', {
       serverId,
       commonAddress: ca,
     })
+    if (runtimeRefreshStopped) return
+    clearDeletedSelection(serverId, ca)
     await loadTree()
   } catch (e) {
     await showAlert(String(e))

@@ -49,18 +49,12 @@ function detail(overrides: Partial<DataPointInfo> = {}): DataPointInfo {
 }
 
 async function mountDetail(point: DataPointInfo) {
-  invokeMock.mockResolvedValue(point)
   wrapper = mount(ValuePanel, {
     global: {
       provide: {
         selectedServerId: ref<string | null>('server-1'),
         selectedCA: ref<number | null>(1),
-        selectedPoints: ref([{
-          ioa: point.ioa,
-          asdu_type: point.asdu_type,
-          category: point.category,
-          value: point.value,
-        }]),
+        selectedPoints: ref([point]),
         [dialogKey as symbol]: { showAlert: () => Promise.resolve() },
       },
     },

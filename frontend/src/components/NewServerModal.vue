@@ -112,7 +112,8 @@ async function submit() {
     <div v-if="visible" class="modal-overlay dialog-blur">
       <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="new-server-title" :aria-busy="pending">
         <div id="new-server-title" class="modal-title">{{ t('newServer.title') }}</div>
-        <fieldset class="modal-body" :disabled="pending">
+        <div class="modal-body">
+        <fieldset :disabled="pending">
           <div class="modal-field">
             <label for="new-server-bind">{{ t('newServer.bindAddressLabel') }}</label>
             <AppInput
@@ -194,6 +195,7 @@ async function submit() {
             </div>
           </template>
         </fieldset>
+        </div>
         <div v-if="errorText" class="submit-error" role="alert">
           <strong>{{ t('newServer.failureKept') }}</strong>
           <p>{{ errorText }}</p>
@@ -240,11 +242,13 @@ async function submit() {
   color: var(--c-text);
   margin-bottom: 16px;
 }
-.modal-body {
+.modal-body fieldset {
   border: 0;
   padding: 0;
   margin: 0;
   min-width: 0;
+}
+.modal-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;

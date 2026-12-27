@@ -101,8 +101,9 @@ function parseCAList(s: string): number[] {
   const out: number[] = []
   for (const tok of s.split(/[,，\s]+/)) {
     if (!tok) continue
-    const n = parseInt(tok, 10)
-    if (!Number.isFinite(n) || n < 1 || n > 65534) continue
+    if (!/^\d+$/.test(tok)) return []
+    const n = Number(tok)
+    if (n < 1 || n > 65534) return []
     if (seen.has(n)) continue
     seen.add(n); out.push(n)
   }
@@ -400,7 +401,8 @@ defineExpose({ openEditConnection, openNew })
         <div class="modal-title">
           {{ editingConnId ? t('newConn.editTitle') : t('newConn.title') }}
         </div>
-        <fieldset class="modal-body" :disabled="saving">
+        <div class="modal-body">
+          <fieldset class="connection-fields" :disabled="saving">
           <label class="form-label">
             {{ t('newConn.targetAddress') }}
             <AppInput v-model="form.target_address" placeholder="127.0.0.1" />
@@ -522,7 +524,8 @@ defineExpose({ openEditConnection, openNew })
             />
             <AppCheckbox v-model="form.accept_invalid_certs" :label="t('newConn.acceptInvalidCerts')" />
           </template>
-        </fieldset>
+          </fieldset>
+        </div>
         <div class="modal-footer">
           <AppButton :disabled="saving" @click="close">{{ t('common.cancel') }}</AppButton>
           <!-- .btn-primary 类保留给 newConnectionSocks5.spec 的按钮选择器。 -->
@@ -563,6 +566,11 @@ defineExpose({ openEditConnection, openNew })
   flex: 0 0 auto;
 }
 .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.connection-fields {
   border: 0;
   margin: 0;
   min-width: 0;
@@ -570,8 +578,6 @@ defineExpose({ openEditConnection, openNew })
   display: flex;
   flex-direction: column;
   gap: 12px;
-  flex: 1 1 auto;
-  overflow-y: auto;
 }
 .modal-footer {
   display: flex;

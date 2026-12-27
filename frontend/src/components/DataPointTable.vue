@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, inject, watch, computed, nextTick, onMounted, onUnmounted, shallowRef, type Ref } from 'vue'
+import { ref, inject, watch, computed, onMounted, onUnmounted, shallowRef, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { dialogKey } from '@shared/composables/useDialog'
 import type { showAlert as ShowAlert } from '@shared/composables/useDialog'
@@ -32,7 +32,7 @@ const { t } = useI18n()
 const { showAlert } = inject<{ showAlert: typeof ShowAlert }>(dialogKey)!
 
 const emit = defineEmits<{
-  (e: 'point-select', points: { ioa: number; asdu_type: string; category: string; value: string }[]): void
+  (e: 'point-select', points: DataPointInfo[]): void
 }>()
 
 const selectedServerId = inject<Ref<string | null>>('selectedServerId')!
@@ -57,9 +57,9 @@ let componentUnmounted = false
 let lastSeq = 0
 
 // === UI state ===
-const selectedRows = ref<DataPointInfo[]>([])
+const selectedRows = shallowRef<DataPointInfo[]>([])
 const multiSelectMode = ref(false)
-const lastClickedIndex = ref(-1)
+const anchorKey = ref<string | null>(null)
 const editingCell = ref<{ ioa: number; asduType: string } | null>(null)
 const editValue = ref('')
 const searchQuery = ref('')
@@ -217,6 +217,13 @@ function updateDisplay() {
   const arr = Array.from(dataMap.values())
   arr.sort((a, b) => a.ioa - b.ioa)
   displayPoints.value = arr
+  // 轮询替换缓存对象。只在选中行有变化时同步详情，避免重查后端和旧详情覆盖新选区。
+  if (selectedRows.value.some(row => dataMap.get(pointKey(row.ioa, row.asdu_type)) !== row)) {
+    selectedRows.value = selectedRows.value
+      .map(row => dataMap.get(pointKey(row.ioa, row.asdu_type)))
+      .filter((row): row is DataPointInfo => !!row)
+    emitSelection()
+  }
   // Compute realtime category counts — backend returns snake_case category keys
   const counts = new Map<string, number>()
   for (const p of arr) {
@@ -342,47 +349,11 @@ async function loadDataPoints() {
 }
 
 // === Watchers ===
-watch([selectedServerId, selectedCA], async ([, ], [, ]) => {
-  const srvId = selectedServerId.value
-  const ca = selectedCA.value
-  if (!srvId || ca === null) {
-    // Cleared selection
-    selectionEpoch++
-    clearActiveMutationState()
-    dataMap = new Map()
-    lastSeq = 0
-    displayPoints.value = []
-    categoryCounts.value = new Map()
-    currentServerId = null
-    currentCA = null
-    changedKeys.value.clear()
-    for (const t of changeTimers.values()) clearTimeout(t)
-    changeTimers.clear()
-    selectedRows.value = []
-    multiSelectMode.value = false
-    showSimulationDrawer.value = false
-    emitSelection()
-    return
-  }
-  // Only reset if server or CA actually changed
-  if (srvId !== currentServerId || ca !== currentCA) {
-    selectionEpoch++
-    clearActiveMutationState()
-    dataMap = new Map()
-    lastSeq = 0
-    displayPoints.value = []
-    categoryCounts.value = new Map()
-    currentServerId = srvId
-    currentCA = ca
-    changedKeys.value.clear()
-    for (const t of changeTimers.values()) clearTimeout(t)
-    changeTimers.clear()
-    selectedRows.value = []
-    multiSelectMode.value = false
-    showSimulationDrawer.value = false
-    emitSelection()
-  }
-  await loadDataPoints()
+watch([selectedServerId, selectedCA], ([srvId, ca]) => {
+  currentServerId = srvId
+  currentCA = srvId ? ca : null
+  resetStationCache()
+  if (srvId && ca !== null) void loadDataPoints()
 })
 
 watch(dataRefreshKey, () => {
@@ -394,8 +365,13 @@ watch(dataRefreshKey, () => {
 // 切换站 / 分类时清空搜索框，避免上一次的关键字残留把新视图过滤成空集
 watch([selectedServerId, selectedCA, selectedCategory], () => {
   searchQuery.value = ''
-  multiSelectMode.value = false
-  clearSelection()
+  editingCell.value = null
+  exitMultiSelect()
+})
+
+watch([selectedServerId, selectedCA, selectedCategory, searchQuery], () => {
+  closeContextMenu()
+  resetScroll()
 })
 
 // === Auto-polling: refresh data points every 2s to pick up control command changes ===
@@ -621,70 +597,66 @@ const offsetY = computed(() => visibleStart.value * ROW_HEIGHT)
 // fires far more often than the screen refreshes, and each write retriggers
 // the virtual-scroll computeds.
 let scrollRaf = 0
+function resetScroll() {
+  if (scrollRaf) cancelAnimationFrame(scrollRaf)
+  scrollRaf = 0
+  scrollTop.value = 0
+  if (scrollContainer.value) scrollContainer.value.scrollTop = 0
+}
+
 function onScroll(e: Event) {
   const el = e.target as HTMLElement
+  closeContextMenu()
   if (scrollRaf) return
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0
+    if (el !== scrollContainer.value) return
     scrollTop.value = el.scrollTop
     containerHeight.value = el.clientHeight
   })
 }
 
+const selectedKeys = computed(() =>
+  new Set(selectedRows.value.map(row => pointKey(row.ioa, row.asdu_type))),
+)
 function isSelected(point: DataPointInfo): boolean {
-  const key = pointKey(point.ioa, point.asdu_type)
-  return selectedRows.value.some(r => pointKey(r.ioa, r.asdu_type) === key)
+  return selectedKeys.value.has(pointKey(point.ioa, point.asdu_type))
 }
 
 function selectRow(e: MouseEvent, point: DataPointInfo) {
   const list = filteredPoints.value
-  const idx = list.indexOf(point)
-
+  const anchor = multiSelectMode.value && e.shiftKey && anchorKey.value !== null
+    ? list.findIndex(row => pointKey(row.ioa, row.asdu_type) === anchorKey.value)
+    : -1
   if (!multiSelectMode.value) {
     selectedRows.value = [point]
-    lastClickedIndex.value = idx
-  } else if (e.shiftKey && lastClickedIndex.value >= 0) {
-    const start = Math.min(lastClickedIndex.value, idx)
-    const end = Math.max(lastClickedIndex.value, idx)
+  } else if (anchor >= 0) {
+    const idx = list.indexOf(point)
+    const start = Math.min(anchor, idx)
+    const end = Math.max(anchor, idx)
     selectedRows.value = list.slice(start, end + 1)
-  } else {
-    if (isSelected(point)) {
-      const key = pointKey(point.ioa, point.asdu_type)
-      selectedRows.value = selectedRows.value.filter(
-        r => pointKey(r.ioa, r.asdu_type) !== key,
-      )
-    } else {
-      selectedRows.value = [...selectedRows.value, point]
-    }
-    lastClickedIndex.value = idx
-  }
-
-  emitSelection()
-}
-
-function toggleRowSelection(point: DataPointInfo) {
-  const key = pointKey(point.ioa, point.asdu_type)
-  if (isSelected(point)) {
+  } else if (isSelected(point)) {
+    const key = pointKey(point.ioa, point.asdu_type)
     selectedRows.value = selectedRows.value.filter(
       row => pointKey(row.ioa, row.asdu_type) !== key,
     )
   } else {
     selectedRows.value = [...selectedRows.value, point]
   }
-  lastClickedIndex.value = filteredPoints.value.indexOf(point)
+  if (anchor < 0) anchorKey.value = pointKey(point.ioa, point.asdu_type)
   emitSelection()
 }
 
 function selectFilteredPoints() {
   selectedRows.value = [...filteredPoints.value]
-  lastClickedIndex.value = selectedRows.value.length - 1
+  const last = selectedRows.value.at(-1)
+  anchorKey.value = last ? pointKey(last.ioa, last.asdu_type) : null
   emitSelection()
 }
 
 const filteredSelectionCount = computed(() => {
-  const selected = new Set(selectedRows.value.map(row => pointKey(row.ioa, row.asdu_type)))
   return filteredPoints.value.reduce(
-    (count, point) => count + Number(selected.has(pointKey(point.ioa, point.asdu_type))),
+    (count, point) => count + Number(isSelected(point)),
     0,
   )
 })
@@ -705,34 +677,26 @@ function toggleFilteredSelection() {
       point => !filteredKeys.has(pointKey(point.ioa, point.asdu_type)),
     )
   } else {
-    const selectedKeys = new Set(
-      selectedRows.value.map(point => pointKey(point.ioa, point.asdu_type)),
-    )
     selectedRows.value = [
       ...selectedRows.value,
-      ...filteredPoints.value.filter(
-        point => !selectedKeys.has(pointKey(point.ioa, point.asdu_type)),
-      ),
+      ...filteredPoints.value.filter(point => !isSelected(point)),
     ]
   }
-  lastClickedIndex.value = selectedRows.value.length > 0
-    ? filteredPoints.value.findIndex(point => isSelected(point))
-    : -1
+  const first = filteredPoints.value.find(isSelected)
+  anchorKey.value = first ? pointKey(first.ioa, first.asdu_type) : null
   emitSelection()
 }
 
 function invertFilteredSelection() {
-  const selected = new Set(selectedRows.value.map(row => pointKey(row.ioa, row.asdu_type)))
-  selectedRows.value = filteredPoints.value.filter(
-    point => !selected.has(pointKey(point.ioa, point.asdu_type)),
-  )
-  lastClickedIndex.value = selectedRows.value.length - 1
+  selectedRows.value = filteredPoints.value.filter(point => !isSelected(point))
+  const last = selectedRows.value.at(-1)
+  anchorKey.value = last ? pointKey(last.ioa, last.asdu_type) : null
   emitSelection()
 }
 
 function clearSelection() {
   selectedRows.value = []
-  lastClickedIndex.value = -1
+  anchorKey.value = null
   emitSelection()
 }
 
@@ -743,15 +707,7 @@ function exitMultiSelect() {
 }
 
 function emitSelection() {
-  // 同 IOA 上挂着多种 ASDU 类型 (NA + TB), 必须把 asdu_type 一并传给上层,
-  // 否则 ValuePanel 无法定位到准确的那一行。
-  const points = selectedRows.value.map(r => ({
-    ioa: r.ioa,
-    asdu_type: r.asdu_type,
-    category: r.category,
-    value: r.value,
-  }))
-  emit('point-select', points)
+  emit('point-select', selectedRows.value)
 }
 
 function handleTableKeydown(e: KeyboardEvent) {
@@ -767,6 +723,7 @@ function handleTableKeydown(e: KeyboardEvent) {
   if (list.length === 0) return
 
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    closeContextMenu()
     e.preventDefault()
     let currentIdx = -1
     if (selectedRows.value.length > 0) {
@@ -785,17 +742,20 @@ function handleTableKeydown(e: KeyboardEvent) {
 
     if (nextIdx >= 0 && nextIdx < list.length) {
       selectedRows.value = [list[nextIdx]]
-      lastClickedIndex.value = nextIdx
+      anchorKey.value = pointKey(list[nextIdx].ioa, list[nextIdx].asdu_type)
       emitSelection()
-
-      nextTick(() => {
-        const container = scrollContainer.value
-        if (!container) return
-        const rows = container.querySelectorAll('tbody tr')
-        if (rows[nextIdx]) {
-          rows[nextIdx].scrollIntoView({ block: 'nearest' })
-        }
-      })
+      // 虚拟表中 DOM 行号只对应可见切片。按全局坐标滚动，给固定表头留出空间。
+      const container = scrollContainer.value
+      if (!container) return
+      const header = container.querySelector('thead')?.offsetHeight ?? 0
+      const height = Math.max(ROW_HEIGHT, container.clientHeight - header)
+      const top = nextIdx * ROW_HEIGHT
+      if (top < container.scrollTop) container.scrollTop = top
+      else if (top + ROW_HEIGHT > container.scrollTop + height) {
+        container.scrollTop = top + ROW_HEIGHT - height
+      }
+      scrollTop.value = container.scrollTop
+      containerHeight.value = container.clientHeight
     }
   }
 }
@@ -844,12 +804,13 @@ function onPointAdded() {
 // 编辑可能改了 IOA(点位在后端换键);增量协议表达不了"旧键消失",
 // 强制从 seq=0 全量重建,避免旧 IOA 行残留。
 async function onPointEdited(target?: { ioa: number; asdu_type: string }) {
-  const selectedKeys = new Set(
-    selectedRows.value.map(point => pointKey(point.ioa, point.asdu_type)),
-  )
+  const keys = selectedKeys.value
+  const epoch = selectionEpoch
+  const category = selectedCategory.value
   dataMap = new Map()
   lastSeq = 0
   await loadDataPoints()
+  if (epoch !== selectionEpoch || selectedCategory.value !== category) return
   const targetType = target ? findAsduTypeOption(target.asdu_type)?.value : undefined
   selectedRows.value = target
     ? displayPoints.value.filter(point =>
@@ -857,7 +818,7 @@ async function onPointEdited(target?: { ioa: number; asdu_type: string }) {
         && findAsduTypeOption(point.asdu_type)?.value === targetType
       )
     : displayPoints.value.filter(point =>
-        selectedKeys.has(pointKey(point.ioa, point.asdu_type))
+        keys.has(pointKey(point.ioa, point.asdu_type))
       )
   emitSelection()
   dataRefreshKey.value++
@@ -876,7 +837,24 @@ function onBatchWritten() {
 
 // Context menu for delete — acts on the current selection, not just the
 // right-clicked row, so multi-select (ctrl/shift) can be batch-deleted.
-const contextMenu = ref({ show: false, x: 0, y: 0, point: null as DataPointInfo | null })
+const contextMenu = shallowRef({ show: false, x: 0, y: 0, point: null as DataPointInfo | null })
+const contextMenuElement = ref<HTMLElement | null>(null)
+
+watch(() => contextMenu.value.show, (visible, _, onCleanup) => {
+  if (!visible) return
+  function dismissOutside(e: Event) {
+    if (!contextMenuElement.value?.contains(e.target as Node)) closeContextMenu()
+  }
+  function dismissOnEscape(e: KeyboardEvent) {
+    if (e.key === 'Escape') closeContextMenu()
+  }
+  document.addEventListener('pointerdown', dismissOutside, true)
+  document.addEventListener('keydown', dismissOnEscape, true)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', dismissOutside, true)
+    document.removeEventListener('keydown', dismissOnEscape, true)
+  })
+})
 
 function showContextMenu(e: MouseEvent, point: DataPointInfo) {
   e.preventDefault()
@@ -884,11 +862,11 @@ function showContextMenu(e: MouseEvent, point: DataPointInfo) {
   // 不应破坏用户已经勾选的其他点。
   if (!multiSelectMode.value) {
     selectedRows.value = [point]
-    lastClickedIndex.value = filteredPoints.value.indexOf(point)
+    anchorKey.value = pointKey(point.ioa, point.asdu_type)
     emitSelection()
   } else if (!isSelected(point)) {
     selectedRows.value = [...selectedRows.value, point]
-    lastClickedIndex.value = filteredPoints.value.indexOf(point)
+    anchorKey.value = pointKey(point.ioa, point.asdu_type)
     emitSelection()
   }
   contextMenu.value = { show: true, x: e.clientX, y: e.clientY, point }
@@ -896,24 +874,20 @@ function showContextMenu(e: MouseEvent, point: DataPointInfo) {
 
 function enterMultiSelect() {
   const point = contextMenu.value.point
-  multiSelectMode.value = true
-  if (point && !isSelected(point)) {
-    selectedRows.value = [point]
-    lastClickedIndex.value = filteredPoints.value.indexOf(point)
-    emitSelection()
-  }
   closeContextMenu()
+  if (!point || !isSelected(point)) return
+  multiSelectMode.value = true
 }
 
 function closeContextMenu() {
-  contextMenu.value.show = false
+  if (contextMenu.value.show) contextMenu.value = { show: false, x: 0, y: 0, point: null }
 }
 
 function openPointEditor(point: DataPointInfo) {
-  contextMenu.value.show = false
+  closeContextMenu()
   if (selectedRows.value.length !== 1 || !isSelected(point)) {
     selectedRows.value = [point]
-    lastClickedIndex.value = filteredPoints.value.indexOf(point)
+    anchorKey.value = pointKey(point.ioa, point.asdu_type)
     emitSelection()
   }
   editingPointDefinition.value = point
@@ -949,13 +923,13 @@ const canOpenBatchSettings = computed(() =>
 )
 
 function openBatchControlOptions() {
-  contextMenu.value.show = false
+  closeContextMenu()
   if (selectedControlPoints.value.length === 0) return
   showBatchControlModal.value = true
 }
 
 function openBatchTypeMigration() {
-  contextMenu.value.show = false
+  closeContextMenu()
   if (!canBatchMigrateType.value) return
   showBatchTypeModal.value = true
 }
@@ -970,17 +944,7 @@ function openBatchSettings() {
 
 async function onControlOptionsApplied() {
   showBatchControlModal.value = false
-  const selectedKeys = new Set(
-    selectedRows.value.map(point => pointKey(point.ioa, point.asdu_type)),
-  )
-  dataMap = new Map()
-  lastSeq = 0
-  await loadDataPoints()
-  selectedRows.value = displayPoints.value.filter(
-    point => selectedKeys.has(pointKey(point.ioa, point.asdu_type)),
-  )
-  emitSelection()
-  dataRefreshKey.value++
+  await onPointEdited()
 }
 
 async function onTypeMigrationApplied() {
@@ -992,19 +956,22 @@ async function onTypeMigrationApplied() {
 // 乐观地立即从本地 dataMap 移除并重绘,避免与 2s 轮询的 in-flight 竞态
 // 把删除"吞掉"导致看似无效。
 async function deleteSelectedPoints() {
-  contextMenu.value.show = false
-  if (!selectedServerId.value || currentCA === null) return
+  closeContextMenu()
+  const serverId = selectedServerId.value
+  const ca = selectedCA.value
+  const epoch = selectionEpoch
+  if (!serverId || ca === null || !isCurrentSelection(serverId, ca, epoch)) return
+  if (selectedRows.value.some(row => dataMap.get(pointKey(row.ioa, row.asdu_type)) !== row)) return
   const targets = selectedRows.value.map(r => ({ ioa: r.ioa, asdu_type: r.asdu_type }))
   if (targets.length === 0) return
   try {
     await invoke('batch_remove_data_points', {
-      serverId: selectedServerId.value,
-      commonAddress: currentCA,
+      serverId,
+      commonAddress: ca,
       points: targets,
     })
+    if (!isCurrentSelection(serverId, ca, epoch)) return
     for (const t of targets) dataMap.delete(pointKey(t.ioa, t.asdu_type))
-    selectedRows.value = []
-    emitSelection()
     updateDisplay()
     // Refresh station and category totals after the definition mutation succeeds.
     dataRefreshKey.value++
@@ -1198,42 +1165,48 @@ const activeMutationRows = computed<PointMutationRow[]>(() => {
 })
 
 async function openSimulationSettings() {
-  contextMenu.value.show = false
+  closeContextMenu()
   if (!selectedServerId.value || currentCA === null) return
+  const epoch = selectionEpoch
   await refreshActiveMutations()
+  if (epoch !== selectionEpoch) return
   showSimulationDrawer.value = true
 }
 
-// Station CSV Replace can rebuild the table with the same number of rows while
-// resetting the backend sequence counter. An incremental refresh cannot detect
-// that case, so callers need an explicit cache/cursor reset before reloading.
-async function resetAndReloadDataPoints() {
-  if (!currentServerId || currentCA === null) return
+function resetStationCache() {
   selectionEpoch++
   clearActiveMutationState()
   dataMap = new Map()
   lastSeq = 0
   displayPoints.value = []
   categoryCounts.value = new Map()
-  selectedRows.value = []
-  multiSelectMode.value = false
-  lastClickedIndex.value = -1
   editingCell.value = null
   editingPointDefinition.value = null
   showEditModal.value = false
+  showAddModal.value = false
+  showBatchModal.value = false
+  showBatchWriteModal.value = false
+  showBatchControlModal.value = false
+  showBatchTypeModal.value = false
   showSimulationDrawer.value = false
   changedKeys.value.clear()
   for (const timer of changeTimers.values()) clearTimeout(timer)
   changeTimers.clear()
-  scrollTop.value = 0
-  scrollContainer.value?.scrollTo?.({ top: 0 })
-  emitSelection()
+}
+
+// Station CSV Replace can reset the backend sequence counter without changing
+// the row count. Reset the cache and selection before reloading.
+async function resetAndReloadDataPoints() {
+  if (!currentServerId || currentCA === null) return
+  resetStationCache()
+  resetScroll()
+  exitMultiSelect()
   await loadDataPoints()
   await refreshActiveMutations()
 }
 
 // Allow parent to directly trigger data load (bypasses async watch timing issues)
-defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoints })
+defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoints, clearSelection: exitMultiSelect })
 </script>
 
 <template>
@@ -1490,7 +1463,7 @@ defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoint
                   type="checkbox"
                   :checked="isSelected(point)"
                   :aria-label="`${point.ioa} ${point.asdu_type}`"
-                  @click.stop="toggleRowSelection(point)"
+                  @click.stop="selectRow($event, point)"
                 />
               </td>
               <td :class="['col-ioa', { 'ioa-dup': duplicateIoaTypes(point) }]">
@@ -1555,6 +1528,7 @@ defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoint
     <!-- Context Menu -->
     <div
       v-if="contextMenu.show"
+      ref="contextMenuElement"
       class="context-menu"
       :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
       @click.stop
@@ -1781,21 +1755,20 @@ defineExpose({ loadData: loadDataPoints, resetAndReload: resetAndReloadDataPoint
   table-layout: fixed;
 }
 
-.table thead {
+.table-scroll-container > .table {
   position: sticky;
   top: 0;
   z-index: 1;
 }
 
 .table th {
+  position: relative;
   background: var(--bg-panel);
   color: var(--c-overlay0);
   font-weight: 500;
   text-align: left;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
-  position: sticky;
-  top: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

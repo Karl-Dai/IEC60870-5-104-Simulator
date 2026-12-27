@@ -39,6 +39,7 @@ const { t } = useI18n()
 <style scoped>
 .multi-select-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   white-space: nowrap;

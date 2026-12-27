@@ -247,6 +247,8 @@ export type DictShape = {
     title: string
     targetCa: string
     caCustom: string
+    integerRange: string
+    invalidFloat: string
     ioa: string
     commandType: string
     cmdSingle: string
@@ -455,7 +457,7 @@ const dict: DictShape = {
     port: '端口',
     commonAddress: '公共地址 (CA)',
     commonAddressHint: '多个公共地址用逗号分隔，例如 1, 2, 3',
-    invalidCA: '请填写至少一个有效的公共地址 (1–65534)',
+    invalidCA: '请填写公共地址，每项必须是 1 到 65534 的十进制整数',
     enableSocks5: '通过 SOCKS5 代理连接',
     socks5ProxyAddress: 'SOCKS5 代理地址',
     socks5ProxyPort: 'SOCKS5 代理端口',
@@ -696,6 +698,8 @@ const dict: DictShape = {
     title: '发送控制命令',
     targetCa: '目标公共地址 (CA)',
     caCustom: '其他 (手动输入)',
+    integerRange: '{field} 必须是 {min} 到 {max} 的整数',
+    invalidFloat: '请输入有效的 32 位浮点数',
     ioa: 'IOA (信息对象地址)',
     commandType: '命令类型',
     cmdSingle: '单点命令 (C_SC_NA_1 · 45)',

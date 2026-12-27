@@ -156,10 +156,14 @@ describe('DataPointTable 活动变位轮询', () => {
 
     expect(vm.activeMutations.get('1:M_SP_NA_1')).toBe('flip')
     expect(wrapper.find('.value-text').text()).toBe('OFF')
+    await wrapper.get('tbody tr').trigger('click')
 
     await vi.advanceTimersByTimeAsync(1000)
     await settle()
     expect(wrapper.find('.value-text').text()).toBe('ON')
+    expect(wrapper.emitted('point-select')?.at(-1)?.[0]).toMatchObject([
+      { ioa: 1, value: 'ON', name: 'SP 1', mapping_ioa: 101 },
+    ])
 
     await vi.advanceTimersByTimeAsync(1000)
     await settle()

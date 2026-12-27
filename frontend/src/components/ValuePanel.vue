@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, computed, ref, watch, type Ref } from 'vue'
+import { inject, computed, ref, watch, onBeforeUnmount, type Ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { dialogKey } from '@shared/composables/useDialog'
 import type { showAlert as ShowAlert } from '@shared/composables/useDialog'
@@ -7,24 +7,33 @@ import type { DataPointInfo } from '../types'
 import { formatDataPointValue } from '@shared/utils/dataPointValue'
 import { useI18n, localizeCategoryLabel } from '@shared/i18n'
 import EmptyState from '@shared/components/EmptyState.vue'
-import QualityIndicator from '@shared/components/QualityIndicator.vue'
+import QualityIndicator, { type QualityBits } from '@shared/components/QualityIndicator.vue'
 import { formatAsduTypeWithId } from '../constants/asduTypes'
 
 const { t } = useI18n()
 const { showAlert } = inject<{ showAlert: typeof ShowAlert }>(dialogKey)!
 const selectedServerId = inject<Ref<string | null>>('selectedServerId')!
 const selectedCA = inject<Ref<number | null>>('selectedCA')!
-const selectedPoints = inject<Ref<{ ioa: number; asdu_type: string; category: string; value: string }[]>>('selectedPoints')!
+const selectedPoints = inject<Ref<DataPointInfo[]>>('selectedPoints')!
 
 const hasSelection = computed(() => selectedPoints.value.length > 0)
 const isSingle = computed(() => selectedPoints.value.length === 1)
-const firstPoint = computed(() => selectedPoints.value[0] ?? null)
-
-// Detailed info for the selected point
-const pointDetail = ref<DataPointInfo | null>(null)
+// 表格与单点查询均使用后端 data_point_to_info。详情直接使用同一份快照，
+// 避免快速切点时旧 IPC 响应覆盖新选区。写入时只覆盖对应字段，下一次轮询接管。
+const localValue = ref<string | null>(null)
+const localQuality = ref<QualityBits | null>(null)
+const savingValue = ref(false)
+const savingQuality = ref(false)
+let selectionVersion = 0
+onBeforeUnmount(() => { selectionVersion++ })
+const pointDetail = computed(() => {
+  if (!isSingle.value) return null
+  const point = selectedPoints.value[0]
+  return localValue.value === null ? point : { ...point, value: localValue.value }
+})
 
 // 当前点的 5 个品质位(供 QualityIndicator 展示/编辑)
-const quality = computed(() => ({
+const quality = computed(() => localQuality.value ?? ({
   ov: pointDetail.value?.quality_ov ?? false,
   bl: pointDetail.value?.quality_bl ?? false,
   sb: pointDetail.value?.quality_sb ?? false,
@@ -65,17 +74,14 @@ const executionModeDescription = computed(() => {
   return sbo ? t('valuePanel.executionSbo') : t('valuePanel.executionDirect')
 })
 
-async function toggleQuality(bit: 'ov' | 'bl' | 'sb' | 'nt' | 'iv') {
+async function toggleQuality(bit: keyof QualityBits) {
   const p = pointDetail.value
-  if (!selectedServerId.value || selectedCA.value === null || !p) return
-  const cur = quality.value
-  const next = { ...cur, [bit]: !cur[bit] }
-  // 乐观更新本地详情;失败回滚
-  pointDetail.value = {
-    ...p,
-    quality_ov: next.ov, quality_bl: next.bl, quality_sb: next.sb,
-    quality_nt: next.nt, quality_iv: next.iv,
-  }
+  if (!selectedServerId.value || selectedCA.value === null || !p || savingQuality.value) return
+  const version = selectionVersion
+  const previous = localQuality.value
+  const next = { ...quality.value, [bit]: !quality.value[bit] }
+  localQuality.value = next
+  savingQuality.value = true
   try {
     await invoke('set_data_point_quality', {
       serverId: selectedServerId.value,
@@ -85,76 +91,43 @@ async function toggleQuality(bit: 'ov' | 'bl' | 'sb' | 'nt' | 'iv') {
       ov: next.ov, bl: next.bl, sb: next.sb, nt: next.nt, iv: next.iv,
     })
   } catch (e) {
-    pointDetail.value = { ...p }
+    if (version !== selectionVersion) return
+    localQuality.value = previous
     await showAlert(String(e))
+  } finally {
+    if (version === selectionVersion) savingQuality.value = false
   }
 }
 
-watch(
-  () => [selectedServerId.value, selectedCA.value, selectedPoints.value] as const,
-  async ([serverId, ca, points]) => {
-    if (!serverId || ca === null || points.length !== 1) {
-      pointDetail.value = null
-      return
-    }
-    try {
-      // 单点查询:直接取该点详情,避免在大点位场景(上万点)全量拉取
-      // list_data_points 再 find(注释见下方 writeValue,单次耗时数百 ms)。
-      pointDetail.value = await invoke<DataPointInfo | null>('get_data_point', {
-        serverId,
-        commonAddress: ca,
-        ioa: points[0].ioa,
-        asduType: points[0].asdu_type,
-      })
-    } catch {
-      pointDetail.value = null
-    }
-  },
-  { immediate: true },
-)
-
-// Editing state
-const isEditing = ref(false)
 const editValue = ref('')
 
 function startEdit() {
-  if (!firstPoint.value) return
-  editValue.value = firstPoint.value.value
-  isEditing.value = true
+  if (pointDetail.value) editValue.value = pointDetail.value.value
 }
-
-function cancelEdit() {
-  isEditing.value = false
-}
-
-watch(selectedPoints, () => {
-  isEditing.value = false
-})
 
 async function writeValue() {
-  if (!selectedServerId.value || selectedCA.value === null || !firstPoint.value) return
-  isEditing.value = false
+  const point = pointDetail.value
+  const value = editValue.value
+  if (!selectedServerId.value || selectedCA.value === null || !point || !value.trim() || savingValue.value) return
+  const version = selectionVersion
+  savingValue.value = true
   try {
     await invoke('update_data_point', {
       serverId: selectedServerId.value,
       commonAddress: selectedCA.value,
-      ioa: firstPoint.value.ioa,
-      asduType: pointDetail.value?.asdu_type ?? '',
-      value: editValue.value,
+      ioa: point.ioa,
+      asduType: point.asdu_type,
+      value,
     })
-    // 不立即 refreshData：list_data_points 在大数据点场景下耗时数百 ms，
-    // 立即触发会卡 UI；2s polling 自然跟上即可。本面板的 pointDetail
-    // 也通过下一次 polling 重读。
-    if (pointDetail.value) {
-      pointDetail.value = { ...pointDetail.value, value: editValue.value }
-    }
+    if (version === selectionVersion) localValue.value = value
   } catch (e) {
-    await showAlert(String(e))
+    if (version === selectionVersion) await showAlert(String(e))
+  } finally {
+    if (version === selectionVersion) savingValue.value = false
   }
 }
 
 // ── 批量编辑(多选)──────────────────────────────────────────────
-type QualityBits = { ov: boolean; bl: boolean; sb: boolean; nt: boolean; iv: boolean }
 const batchQuality = ref<QualityBits>({ ov: false, bl: false, sb: false, nt: false, iv: false })
 const batchValue = ref('')
 
@@ -179,7 +152,8 @@ function batchTargets() {
 }
 
 async function applyBatchQuality() {
-  if (!selectedServerId.value || selectedCA.value === null || selectedPoints.value.length === 0) return
+  if (!selectedServerId.value || selectedCA.value === null || selectedPoints.value.length < 2) return
+  const version = selectionVersion
   const q = batchQuality.value
   try {
     await invoke('batch_set_data_point_quality', {
@@ -188,31 +162,45 @@ async function applyBatchQuality() {
       points: batchTargets(),
       ov: q.ov, bl: q.bl, sb: q.sb, nt: q.nt, iv: q.iv,
     })
-    batchQuality.value = { ov: false, bl: false, sb: false, nt: false, iv: false }
+    if (version === selectionVersion && q === batchQuality.value) {
+      batchQuality.value = { ov: false, bl: false, sb: false, nt: false, iv: false }
+    }
   } catch (e) {
-    await showAlert(String(e))
+    if (version === selectionVersion) await showAlert(String(e))
   }
 }
 
 async function applyBatchValue() {
-  if (!selectedServerId.value || selectedCA.value === null || !batchValue.value || !allSameCategory.value) return
+  if (!selectedServerId.value || selectedCA.value === null || selectedPoints.value.length < 2 || !batchValue.value || !allSameCategory.value) return
+  const version = selectionVersion
+  const value = batchValue.value
   try {
     await invoke('batch_update_data_points', {
       serverId: selectedServerId.value,
       commonAddress: selectedCA.value,
       points: batchTargets(),
-      value: batchValue.value,
+      value,
     })
-    batchValue.value = ''
+    if (version === selectionVersion && value === batchValue.value) batchValue.value = ''
   } catch (e) {
-    await showAlert(String(e))
+    if (version === selectionVersion) await showAlert(String(e))
   }
 }
 
-// 切换选择时清空批量草稿
-watch(selectedPoints, () => {
-  batchQuality.value = { ov: false, bl: false, sb: false, nt: false, iv: false }
-  batchValue.value = ''
+// 仅目标身份变化时丢弃草稿。轮询替换同一点的快照不打断单点或批量编辑。
+watch([selectedServerId, selectedCA, selectedPoints], ([id, ca, points], [oldId, oldCA, oldPoints]) => {
+  const changed = id !== oldId || ca !== oldCA || points.length !== oldPoints.length
+    || points.some((p, i) => p.ioa !== oldPoints[i].ioa || p.asdu_type !== oldPoints[i].asdu_type)
+  if (changed) {
+    selectionVersion++
+    savingValue.value = false
+    savingQuality.value = false
+    editValue.value = ''
+    batchQuality.value = { ov: false, bl: false, sb: false, nt: false, iv: false }
+    batchValue.value = ''
+  } else if (points[0] === oldPoints[0]) return
+  if (!savingQuality.value) localQuality.value = null
+  if (!savingValue.value) localValue.value = null
 })
 
 function handleEditKeydown(e: KeyboardEvent) {
@@ -221,7 +209,7 @@ function handleEditKeydown(e: KeyboardEvent) {
     writeValue()
   } else if (e.key === 'Escape') {
     e.preventDefault()
-    cancelEdit()
+    editValue.value = ''
   }
 }
 </script>
@@ -305,7 +293,7 @@ function handleEditKeydown(e: KeyboardEvent) {
           <span class="detail-label">{{ t('valuePanel.quality') }}</span>
           <span class="detail-value">
             <span v-if="isNoQuality" class="quality-na">{{ t('valuePanel.qualityNa') }}</span>
-            <QualityIndicator v-else :quality="quality" editable :show-ov="isMeasured" @toggle="toggleQuality" />
+            <QualityIndicator v-else :quality="quality" :editable="!savingQuality" :show-ov="isMeasured" @toggle="toggleQuality" />
           </span>
         </div>
         <div class="detail-row">
@@ -324,7 +312,7 @@ function handleEditKeydown(e: KeyboardEvent) {
             :placeholder="t('valuePanel.valuePlaceholder')"
             @keydown="handleEditKeydown"
           />
-          <button class="write-btn" @click="writeValue">{{ t('valuePanel.write') }}</button>
+          <button class="write-btn" :disabled="savingValue || !editValue.trim()" @click="writeValue">{{ t('valuePanel.write') }}</button>
         </div>
       </div>
     </template>

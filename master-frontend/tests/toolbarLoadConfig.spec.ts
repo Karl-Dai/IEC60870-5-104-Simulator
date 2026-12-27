@@ -24,6 +24,7 @@ const refreshTree = vi.fn()
 const refreshData = vi.fn()
 const resetWorkspaceView = vi.fn()
 const showAlert = vi.fn(() => Promise.resolve())
+const showConfirm = vi.fn()
 const editConnectionMock = vi.fn()
 const openNewConnectionMock = vi.fn()
 const NewConnectionModalStub = defineComponent({
@@ -53,7 +54,7 @@ function mountToolbar(
         checkUpdate: () => Promise.resolve(null),
         [dialogKey as symbol]: {
           showAlert,
-          showConfirm: () => Promise.resolve(false),
+          showConfirm,
         },
       },
       stubs: {
@@ -75,6 +76,7 @@ beforeEach(() => {
   refreshData.mockClear()
   resetWorkspaceView.mockClear()
   showAlert.mockClear()
+  showConfirm.mockReset().mockResolvedValue(false)
   editConnectionMock.mockClear()
   openNewConnectionMock.mockClear()
   useI18n().setLocale('en-US')
@@ -134,6 +136,20 @@ describe('Toolbar full-workspace config loading', () => {
 })
 
 describe('Toolbar connection actions across workspace replacement', () => {
+  it.each([false, true])('confirms toolbar deletion with the target endpoint before acting (%s)', async confirmed => {
+    invokeMock.mockResolvedValue([{ id: 'A', target_address: '127.0.0.2', port: 2404 }])
+    showConfirm.mockResolvedValue(confirmed)
+    const wrapper = mountToolbar(ref('A'))
+    await wrapper.find('[data-testid="menu-connection"]').trigger('click')
+    await menuItem('delete-connection').trigger('click')
+    await flushPromises()
+    expect(showConfirm).toHaveBeenCalledWith(expect.stringContaining('127.0.0.2:2404'))
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'delete_connection'))
+      .toEqual(confirmed ? [['delete_connection', { id: 'A' }]] : [])
+    expect(wrapper.emitted('connection-deleted')).toEqual(confirmed ? [['A']] : undefined)
+    wrapper.unmount()
+  })
+
   it('provides a visible edit action for the selected connection', async () => {
     const selectedConnectionId = ref<string | null>('conn-secure')
     const wrapper = mountToolbar(selectedConnectionId, ref('Connected'))

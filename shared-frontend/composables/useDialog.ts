@@ -24,9 +24,12 @@ const state = ref<DialogState>({
   inputValue: '',
 })
 
-let resolvePromise: ((value: string | boolean | null) => void) | null = null
+type DialogResult = string | boolean | null | void
+// Importing a config can trigger a timing warning and a completion notice
+// before the user dismisses either. Keep the resolver with its own dialog.
+const requests: { dialog: DialogState; resolve: (result: DialogResult) => void }[] = []
 
-function open(mode: DialogMode, message: string, defaultValue = ''): Promise<any> {
+function open(mode: DialogMode, message: string, defaultValue = ''): Promise<DialogResult> {
   const localizedMessage = localizeLegacyBackendText(
     message,
     locale.value,
@@ -34,8 +37,7 @@ function open(mode: DialogMode, message: string, defaultValue = ''): Promise<any
     'appDialog.backendMessageFallback',
   )
   return new Promise((resolve) => {
-    resolvePromise = resolve
-    state.value = {
+    const dialog = {
       visible: true,
       mode,
       title: mode === 'alert' ? t('appDialog.titleAlert') : mode === 'confirm' ? t('appDialog.titleConfirm') : t('appDialog.titlePrompt'),
@@ -43,6 +45,8 @@ function open(mode: DialogMode, message: string, defaultValue = ''): Promise<any
       defaultValue,
       inputValue: defaultValue,
     }
+    requests.push({ dialog, resolve })
+    if (requests.length === 1) state.value = dialog
   })
 }
 
@@ -58,24 +62,21 @@ export function showPrompt(message: string, defaultValue = ''): Promise<string |
   return open('prompt', message, defaultValue) as Promise<string | null>
 }
 
+function finish(result: DialogResult) {
+  const current = requests.shift()
+  if (!current) return
+  state.value = requests[0]?.dialog ?? { ...current.dialog, visible: false }
+  current.resolve(result)
+}
+
 export function dialogConfirm(value?: string) {
-  if (!resolvePromise) return
-  const mode = state.value.mode
-  state.value.visible = false
-  if (mode === 'alert') resolvePromise(undefined as any)
-  else if (mode === 'confirm') resolvePromise(true)
-  else resolvePromise(value ?? state.value.inputValue)
-  resolvePromise = null
+  const { mode, inputValue } = state.value
+  finish(mode === 'alert' ? undefined : mode === 'confirm' ? true : value ?? inputValue)
 }
 
 export function dialogCancel() {
-  if (!resolvePromise) return
   const mode = state.value.mode
-  state.value.visible = false
-  if (mode === 'alert') resolvePromise(undefined as any)
-  else if (mode === 'confirm') resolvePromise(false)
-  else resolvePromise(null)
-  resolvePromise = null
+  finish(mode === 'alert' ? undefined : mode === 'confirm' ? false : null)
 }
 
 export function useDialogState() {

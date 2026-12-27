@@ -10,6 +10,7 @@ import { formatDataPointValue, normalizeDoublePointCode } from '@shared/utils/da
 import { formatAsduTypeWithId } from '@shared/utils/asduType'
 import EmptyState from '@shared/components/EmptyState.vue'
 import { controlResultStatus } from '../utils/controlResult'
+import { controlValidationError } from '../utils/controlValidation'
 
 const { t } = useI18n()
 const selectedConnectionId = inject<Ref<string | null>>('selectedConnectionId')!
@@ -20,6 +21,7 @@ const firstPoint = computed(() => selectedPoints.value[0] ?? null)
 
 // Control state
 const cmdSelect = ref(false)
+const setpointDraft = ref<string | number | null>(null)
 const sending = ref(false)
 const lastResult = ref<{ success: boolean; result?: ControlResult; error?: string } | null>(null)
 const resultStatus = computed(() => lastResult.value?.result ? controlResultStatus(lastResult.value.result) : null)
@@ -29,13 +31,18 @@ function resetRequest() {
   requestGeneration++
   sending.value = false
   lastResult.value = null
+  setpointDraft.value = null
 }
 
-watch(() => [selectedConnectionId.value, firstPoint.value?.common_address, firstPoint.value?.ioa, firstPoint.value?.asdu_type], resetRequest, { flush: 'sync' })
+// Compare individual identity fields so a live value update keeps the draft
+// and any pending command or confirmation for the same point.
+watch([
+  selectedConnectionId,
+  () => firstPoint.value?.common_address,
+  () => firstPoint.value?.ioa,
+  () => firstPoint.value?.asdu_type,
+], resetRequest, { flush: 'sync' })
 onBeforeUnmount(resetRequest)
-
-// Setpoint input values
-const setpointValue = ref('')
 
 // Auto-detect control config from selected point's category
 const controlConfig = computed(() => {
@@ -45,27 +52,38 @@ const controlConfig = computed(() => {
 
 // Get current value string for highlighting active state
 const currentValue = computed(() => firstPoint.value?.value ?? '')
+const isBitstring = computed(() => controlConfig.value?.commandType === 'bitstring')
+const setpointValue = computed({
+  get() {
+    if (setpointDraft.value !== null) return setpointDraft.value
+    // Bitstrings are displayed as 0xXXXXXXXX. parseFloat would silently return 0.
+    const value = Number(currentValue.value)
+    return currentValue.value.trim() && Number.isFinite(value) ? String(value) : ''
+  },
+  set(value: string | number) { setpointDraft.value = value },
+})
 
 async function sendCommand(value: string | number | boolean) {
   if (!selectedConnectionId.value || !firstPoint.value || !controlConfig.value || sending.value) return
+  const request = {
+    connection_id: selectedConnectionId.value,
+    ioa: firstPoint.value.ioa,
+    common_address: firstPoint.value.common_address,
+    command_type: controlConfig.value.commandType,
+    value: String(value),
+    select: !isBitstring.value && cmdSelect.value,
+  }
+  const error = controlValidationError(request)
+  if (error) {
+    lastResult.value = { success: false, error }
+    return
+  }
   const generation = ++requestGeneration
   sending.value = true
   lastResult.value = null
 
   try {
-    // The selected point carries its own CA (the station that emitted it),
-    // so the control command always targets the right station even when
-    // the connection has multiple CAs configured.
-    const result = await invoke<ControlResult>('send_control_command', {
-      request: {
-        connection_id: selectedConnectionId.value,
-        ioa: firstPoint.value.ioa,
-        common_address: firstPoint.value.common_address,
-        command_type: controlConfig.value.commandType,
-        value: String(value),
-        select: cmdSelect.value,
-      }
-    })
+    const result = await invoke<ControlResult>('send_control_command', { request })
     if (generation === requestGeneration) lastResult.value = { success: true, result }
   } catch (e) {
     if (generation === requestGeneration) lastResult.value = { success: false, error: String(e) }
@@ -95,22 +113,6 @@ function isActiveOption(optionValue: string): boolean {
   return false
 }
 
-// Parse numeric value from current point for setpoint prefill
-const numericValue = computed(() => {
-  if (!firstPoint.value) return 0
-  const v = parseFloat(firstPoint.value.value)
-  return isNaN(v) ? 0 : v
-})
-
-// Prefill setpoint when point changes
-watch(firstPoint, (p) => {
-  if (p && controlConfig.value && !sending.value) {
-    const w = controlConfig.value.widget
-    if (w === 'slider' || w === 'number_input') {
-      setpointValue.value = String(numericValue.value)
-    }
-  }
-})
 </script>
 
 <template>
@@ -133,7 +135,7 @@ watch(firstPoint, (p) => {
       <!-- Selected point details -->
       <div class="detail-section">
         <div class="section-title">{{ t('valuePanel.selectedPoint') }}</div>
-        <div v-for="point in selectedPoints" :key="point.ioa" class="detail-item">
+        <div v-for="point in selectedPoints" :key="`${point.common_address}|${point.ioa}|${point.asdu_type}`" class="detail-item">
           <div class="detail-row">
             <span class="detail-label">IOA</span>
             <span class="detail-value mono">{{ point.ioa }}</span>
@@ -217,6 +219,7 @@ watch(firstPoint, (p) => {
               <input
                 type="range"
                 class="slider-input"
+                :disabled="sending"
                 :min="controlConfig.min"
                 :max="controlConfig.max"
                 :step="controlConfig.step"
@@ -225,6 +228,7 @@ watch(firstPoint, (p) => {
               <input
                 type="number"
                 class="number-sm"
+                :disabled="sending"
                 :min="controlConfig.min"
                 :max="controlConfig.max"
                 :step="controlConfig.step"
@@ -245,9 +249,10 @@ watch(firstPoint, (p) => {
             <input
               type="number"
               class="form-input"
+              :disabled="sending"
               :min="controlConfig.min"
               :max="controlConfig.max"
-              :step="controlConfig.step"
+              :step="controlConfig.commandType === 'setpoint_float' ? 'any' : controlConfig.step"
               v-model="setpointValue"
               @keydown.enter="sendSetpoint"
             />
@@ -261,8 +266,8 @@ watch(firstPoint, (p) => {
           </div>
 
           <!-- Select/Execute mode -->
-          <div class="toggle-row">
-            <AppCheckbox v-model="cmdSelect" :label="t('valuePanel.sboLabel')" />
+          <div v-if="!isBitstring" class="toggle-row">
+            <AppCheckbox v-model="cmdSelect" :disabled="sending" :label="t('valuePanel.sboLabel')" />
             <span class="toggle-hint">{{ cmdSelect ? t('valuePanel.sboTwoStep') : t('valuePanel.sboDirect') }}</span>
           </div>
 

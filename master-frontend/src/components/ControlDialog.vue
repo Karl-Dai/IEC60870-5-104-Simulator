@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import type { CommandType, ControlResult } from '../types'
+import type { CommandType, ControlCommandRequest, ControlResult } from '../types'
 import { useI18n } from '@shared/i18n'
 import AppButton from '@shared/components/ui/AppButton.vue'
 import AppSelect from '@shared/components/ui/AppSelect.vue'
 import { controlResultStatus } from '../utils/controlResult'
+import { controlValidationError, qualifierMax } from '../utils/controlValidation'
 
 const { t } = useI18n()
 
@@ -50,17 +51,15 @@ function loadPersisted(): Partial<Persisted> {
 const saved = loadPersisted()
 
 const ioa = ref<number>(saved.ioa ?? 0)
-const ca = ref<number>(saved.ca ?? 1)
+const ca = ref<number>(saved.ca ?? props.commonAddress)
+const manualCA = ref(false)
+let hasSavedCA = saved.ca != null
 const commandType = ref<CommandType>(saved.commandType ?? 'single')
 // 兼容旧持久化字段 selectMode:true→'sbo',其余→'execute'。
 const legacySelectMode = (saved as { selectMode?: boolean }).selectMode
 const controlMode = ref<'execute' | 'select' | 'sbo'>(
   saved.controlMode ?? (legacySelectMode ? 'sbo' : 'execute'),
 )
-// 挂载时若命令类型为位串,强制控制模式为仅执行(位串 C_BO_NA_1 无 S/E 位)
-if (commandType.value === 'bitstring' && controlMode.value !== 'execute') {
-  controlMode.value = 'execute'
-}
 const errorMsg = ref('')
 const sending = ref(false)
 const lastResult = ref<ControlResult | null>(null)
@@ -122,20 +121,20 @@ function persistedValues(): Persisted {
   }
 }
 
-watch(() => [props.visible, props.connectionId] as const, ([v]) => {
+// Wait for all props in this render (including the clicked point's CA).
+watch([() => props.visible, () => props.connectionId], ([v]) => {
   resetRequest()
   if (v) {
     qualifier.value = 0
     cot.value = 6
     showAdvanced.value = false
-    // Only override CA / IOA / commandType when the caller explicitly asked
-    // for a specific point (right-click on a data row). Toolbar's "custom
-    // control" passes prefillIoa = null, so the previously-saved values
-    // — including the CA the user typed last time — are preserved.
+    manualCA.value = false
+    // The point owns its CA. Only toolbar controls may reuse a saved target.
+    if (props.prefillIoa != null || !hasSavedCA) ca.value = props.commonAddress
     if (props.prefillIoa != null) ioa.value = props.prefillIoa
     if (props.prefillCommandType) commandType.value = props.prefillCommandType
   }
-}, { flush: 'sync' })
+}, { immediate: true })
 
 watch(commandType, () => {
   qualifier.value = 0
@@ -143,7 +142,7 @@ watch(commandType, () => {
   if (commandType.value === 'bitstring' && controlMode.value !== 'execute') {
     controlMode.value = 'execute'
   }
-})
+}, { immediate: true })
 
 const currentValueStr = computed(() => {
   // Coerce to string in every branch — backend expects `value: String` and
@@ -207,33 +206,33 @@ const controlModeValue = computed({
 
 async function send() {
   if (!props.visible || !props.connectionId || sending.value) return
-  const generation = ++requestGeneration
   const connectionId = props.connectionId
+  const payload: ControlCommandRequest = {
+    connection_id: connectionId,
+    ioa: ioa.value,
+    common_address: ca.value,
+    command_type: commandType.value,
+    value: currentValueStr.value,
+    control_mode: controlMode.value,
+    select: controlMode.value === 'sbo',
+    qualifier: qualifier.value,
+    cot: cot.value,
+  }
+  lastResult.value = null
+  errorMsg.value = controlValidationError(payload)
+  if (errorMsg.value) return
+  if (isBitstring.value) payload.bitstring = Number(payload.value)
+  const generation = ++requestGeneration
   const savedValues = persistedValues()
   const isCurrentRequest = () => generation === requestGeneration && props.visible && props.connectionId === connectionId
-  errorMsg.value = ''
   sending.value = true
-  waitingForConfirmation.value = controlMode.value === 'sbo' || [6, 8].includes(cot.value & 0x3f)
-  lastResult.value = null
+  waitingForConfirmation.value = controlMode.value === 'sbo' || [6, 8].includes(cot.value)
 
   try {
-    const payload: Record<string, unknown> = {
-      connection_id: connectionId,
-      ioa: ioa.value,
-      common_address: ca.value,
-      command_type: commandType.value,
-      value: currentValueStr.value,
-      control_mode: controlMode.value,
-      select: controlMode.value === 'sbo', // 兼容后端旧字段
-      qualifier: qualifier.value,
-      cot: cot.value,
-    }
-    if (isBitstring.value) {
-      payload.bitstring = bitstringValue.value >>> 0
-    }
     const result = await invoke<ControlResult>('send_control_command', { request: payload })
     if (!isCurrentRequest()) return
     lastResult.value = result
+    hasSavedCA = true
     // Save the values actually sent, even if the dialog's context later changes.
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(savedValues)) } catch { /* ignore */ }
     emit('sent')
@@ -266,19 +265,18 @@ function handleKeydown(e: KeyboardEvent) {
 // re-queried whenever the dialog is opened against a different connection
 // (the user might have created or edited a connection in between).
 const availableCAs = ref<number[]>([])
-async function loadAvailableCAs() {
-  if (!props.connectionId) { availableCAs.value = []; return }
+watch([() => props.visible, () => props.connectionId], async ([visible, id], _, onCleanup) => {
+  availableCAs.value = []
+  if (!visible || !id) return
+  let current = true
+  onCleanup(() => { current = false })
   try {
     const conns = await invoke<{ id: string; common_addresses: number[] }[]>('list_connections')
-    const conn = conns.find((c) => c.id === props.connectionId)
-    availableCAs.value = conn?.common_addresses?.slice() ?? []
-  } catch {
-    availableCAs.value = []
-  }
-}
-watch(() => [props.visible, props.connectionId] as const, ([v]) => {
-  if (v) loadAvailableCAs()
-})
+    if (!current) return
+    availableCAs.value = conns.find(c => c.id === id)?.common_addresses ?? []
+    manualCA.value = !availableCAs.value.includes(ca.value)
+  } catch { /* Leave manual entry available. */ }
+}, { immediate: true })
 
 // Show the CA as a `<select>` only when the connection has more than one
 // configured CA. Single-CA setups stay with the simpler number input.
@@ -290,13 +288,10 @@ const CUSTOM_CA = -1
 // What `<option value>` to show as selected. If the persisted CA isn't in
 // the list, we pin the dropdown to "Custom" so the number input appears.
 const caSelectValue = computed<number>({
-  get: () => availableCAs.value.includes(ca.value) ? ca.value : CUSTOM_CA,
+  get: () => manualCA.value ? CUSTOM_CA : ca.value,
   set: (v: number) => {
-    if (v === CUSTOM_CA) {
-      // Switching to custom — leave ca.value as-is so the user keeps editing it
-      return
-    }
-    ca.value = v
+    manualCA.value = v === CUSTOM_CA
+    if (!manualCA.value) ca.value = v
   },
 })
 </script>
@@ -375,7 +370,7 @@ const caSelectValue = computed<number>({
           <!-- Float: number input -->
           <label v-else-if="commandType === 'setpoint_float'" class="form-label">
             {{ t('control.valueLabel') }}
-            <input v-model="floatValue" class="form-input" type="number" step="0.1" />
+            <input v-model="floatValue" class="form-input" type="number" step="any" />
           </label>
 
           <!-- Bitstring: 32-bit unsigned -->
@@ -384,7 +379,7 @@ const caSelectValue = computed<number>({
               {{ t('control.valueRangeBitstring') }}
               <input v-model.number="bitstringValue" class="form-input" type="number" min="0" :max="0xFFFFFFFF" step="1" />
             </label>
-            <div class="bitstring-hex">{{ t('control.bitstringHex') }}: 0x{{ ((bitstringValue >>> 0).toString(16).toUpperCase().padStart(8, '0')) }}</div>
+            <div v-if="Number.isInteger(bitstringValue) && bitstringValue >= 0 && bitstringValue <= 0xFFFFFFFF" class="bitstring-hex">{{ t('control.bitstringHex') }}: 0x{{ bitstringValue.toString(16).toUpperCase().padStart(8, '0') }}</div>
           </div>
 
           <div class="toggle-row">
@@ -400,14 +395,14 @@ const caSelectValue = computed<number>({
             <div class="advanced-body">
               <label class="form-label">
                 {{ isBitstring ? t('control.qulqlIgnored') : t('control.qulqlLabel') }}
-                <input v-model.number="qualifier" class="form-input" type="number" min="0" max="127" :disabled="isBitstring" />
+                <input v-model.number="qualifier" class="form-input" type="number" min="0" :max="qualifierMax(commandType)" :disabled="isBitstring" />
                 <span class="hint">{{ qualifierHint }}</span>
               </label>
               <label class="form-label">
                 {{ t('control.cotLabel') }}
                 <div class="cot-row">
                   <input v-model.number="cot" class="form-input cot-input" type="number" min="0" max="63" />
-                  <select class="form-input cot-preset" @change="cot = Number(($event.target as HTMLSelectElement).value)">
+                  <select class="form-input cot-preset" v-model.number="cot">
                     <option value="6">{{ t('control.cot6') }}</option>
                     <option value="7">{{ t('control.cot7') }}</option>
                     <option value="8">{{ t('control.cot8') }}</option>

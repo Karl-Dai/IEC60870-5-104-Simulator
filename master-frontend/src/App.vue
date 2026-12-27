@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, provide, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, provide, onMounted, onUnmounted } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 import Toolbar from './components/Toolbar.vue'
@@ -10,6 +10,7 @@ import LogPanel from './components/LogPanel.vue'
 import AppDialog from '@shared/components/AppDialog.vue'
 import UpdateDialog from '@shared/components/UpdateDialog.vue'
 import ParseFrameDialog from '@shared/components/ParseFrameDialog.vue'
+import { LOG_MIN, PANEL_MIN, TREE_MIN, useWorkspaceLayout } from '@shared/composables/useWorkspaceLayout'
 import Splitter from '@shared/components/Splitter.vue'
 import { showAlert, showConfirm, showPrompt, dialogKey } from '@shared/composables/useDialog'
 import { useI18n } from '@shared/i18n'
@@ -31,35 +32,7 @@ const logExpanded = ref(false)
 // state; late async responses can then only update the discarded instances.
 const workspaceEpoch = ref(0)
 
-const TREE_W_KEY = 'iec104master.layout.treeWidth'
-const PANEL_W_KEY = 'iec104master.layout.panelWidth'
-const LOG_H_KEY = 'iec104.logPanel.height'
-const TREE_MIN = 180, TREE_MAX = 480, TREE_DEFAULT = 240
-const PANEL_MIN = 220, PANEL_MAX = 600, PANEL_DEFAULT = 280
-const LOG_MIN = 80, LOG_DEFAULT = 220
-
-function readSavedSize(key: string, fallback: number, min: number, max: number): number {
-  try {
-    const value = parseInt(localStorage.getItem(key) || '', 10)
-    if (Number.isFinite(value) && value >= min && value <= max) return value
-  } catch { /* ignore */ }
-  return fallback
-}
-
-const treeWidth = ref(readSavedSize(TREE_W_KEY, TREE_DEFAULT, TREE_MIN, TREE_MAX))
-const panelWidth = ref(readSavedSize(PANEL_W_KEY, PANEL_DEFAULT, PANEL_MIN, PANEL_MAX))
-const logHeight = ref(readSavedSize(LOG_H_KEY, LOG_DEFAULT, LOG_MIN, 100000))
-const logMax = computed(() => Math.max(LOG_MIN, Math.floor(window.innerHeight * 0.7)))
-
-watch(treeWidth, value => {
-  try { localStorage.setItem(TREE_W_KEY, String(Math.round(value))) } catch { /* ignore */ }
-})
-watch(panelWidth, value => {
-  try { localStorage.setItem(PANEL_W_KEY, String(Math.round(value))) } catch { /* ignore */ }
-})
-watch(logHeight, value => {
-  try { localStorage.setItem(LOG_H_KEY, String(Math.round(value))) } catch { /* ignore */ }
-})
+const { treeWidth, panelWidth, logHeight, treeMax, panelMax, logMax } = useWorkspaceLayout('master')
 
 const gridRows = computed(() => {
   if (!logExpanded.value) return 'auto 1fr 0 32px'
@@ -192,8 +165,8 @@ function handleConnectionSelect(id: string, state: string) {
   }
 }
 
-function handleCategorySelect(connectionId: string, category: string, ca: number | null) {
-  selectedConnectionId.value = connectionId
+function handleCategorySelect(connectionId: string, category: string, ca: number | null, state: string) {
+  handleConnectionSelect(connectionId, state)
   selectedCA.value = ca
   selectedCategory.value = category
 }
@@ -251,7 +224,7 @@ provide('resetWorkspaceView', resetWorkspaceView)
     }"
   >
     <header class="toolbar-area">
-      <Toolbar ref="toolbarRef" />
+      <Toolbar ref="toolbarRef" @connection-deleted="handleConnectionDeleted" />
     </header>
 
     <aside class="tree-area">
@@ -266,7 +239,7 @@ provide('resetWorkspaceView', resetWorkspaceView)
       class="splitter-tree"
       axis="x"
       :min="TREE_MIN"
-      :max="TREE_MAX"
+      :max="treeMax"
       v-model="treeWidth"
     />
     <main class="content-area">
@@ -279,7 +252,7 @@ provide('resetWorkspaceView', resetWorkspaceView)
       class="splitter-panel"
       axis="x"
       :min="PANEL_MIN"
-      :max="PANEL_MAX"
+      :max="panelMax"
       v-model="panelWidth"
       reverse
     />

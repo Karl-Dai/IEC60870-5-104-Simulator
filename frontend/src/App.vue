@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, provide, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, provide, onMounted, onUnmounted } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import Toolbar from './components/Toolbar.vue'
 import ConnectionTree from './components/ConnectionTree.vue'
@@ -9,10 +9,11 @@ import LogPanel from './components/LogPanel.vue'
 import RemoteParamsDrawer from './components/RemoteParamsDrawer.vue'
 import RemoteParamsModal from './components/RemoteParamsModal.vue'
 import ServerSettingsModal from './components/ServerSettingsModal.vue'
-import type { ServerInfo } from './types'
+import type { DataPointInfo, ServerInfo } from './types'
 import AppDialog from '@shared/components/AppDialog.vue'
 import UpdateDialog from '@shared/components/UpdateDialog.vue'
 import ParseFrameDialog from '@shared/components/ParseFrameDialog.vue'
+import { LOG_MIN, PANEL_MIN, TREE_MIN, useWorkspaceLayout } from '@shared/composables/useWorkspaceLayout'
 import Splitter from '@shared/components/Splitter.vue'
 import { invoke } from '@tauri-apps/api/core'
 import { showAlert, showConfirm, showPrompt, dialogKey } from '@shared/composables/useDialog'
@@ -29,45 +30,14 @@ const selectedServerState = ref<string>('Stopped')
 const selectedCA = ref<number | null>(null)
 const selectedStationName = ref('')
 const selectedCategory = ref<string | null>(null)
-const selectedPoints = ref<{ ioa: number; asdu_type: string; category: string; value: string }[]>([])
+const selectedPoints = shallowRef<DataPointInfo[]>([])
 const logExpanded = ref(false)
 // Bumped after a configuration file replaces the whole workspace. Keying the
 // workspace-bound views tears down every local cache and makes late responses
 // from the previous workspace unable to repaint the new one.
 const workspaceEpoch = ref(0)
 
-// Resizable layout — widths persisted to localStorage
-const LS_TREE_W = 'iec104.layout.treeWidth'
-const LS_PANEL_W = 'iec104.layout.panelWidth'
-const TREE_MIN = 180, TREE_MAX = 480, TREE_DEFAULT = 240
-const PANEL_MIN = 220, PANEL_MAX = 600, PANEL_DEFAULT = 280
-
-function loadWidth(key: string, def: number, min: number, max: number): number {
-  try {
-    const v = parseInt(localStorage.getItem(key) ?? '', 10)
-    if (Number.isFinite(v) && v >= min && v <= max) return v
-  } catch { /* ignore */ }
-  return def
-}
-
-const treeWidth = ref(loadWidth(LS_TREE_W, TREE_DEFAULT, TREE_MIN, TREE_MAX))
-const panelWidth = ref(loadWidth(LS_PANEL_W, PANEL_DEFAULT, PANEL_MIN, PANEL_MAX))
-
-watch(treeWidth, (v) => {
-  try { localStorage.setItem(LS_TREE_W, String(Math.round(v))) } catch { /* ignore */ }
-})
-watch(panelWidth, (v) => {
-  try { localStorage.setItem(LS_PANEL_W, String(Math.round(v))) } catch { /* ignore */ }
-})
-
-// 通信日志面板展开后的高度,可拖拽调节并持久化。上限随窗口高度动态变化。
-const LS_LOG_H = 'iec104.layout.logHeight'
-const LOG_MIN = 80, LOG_DEFAULT = 200
-const logHeight = ref(loadWidth(LS_LOG_H, LOG_DEFAULT, LOG_MIN, 100000))
-const logMax = computed(() => Math.max(LOG_MIN, Math.floor(window.innerHeight * 0.7)))
-watch(logHeight, (v) => {
-  try { localStorage.setItem(LS_LOG_H, String(Math.round(v))) } catch { /* ignore */ }
-})
+const { treeWidth, panelWidth, logHeight, treeMax, panelMax, logMax } = useWorkspaceLayout('slave')
 
 // Provide shared state to children
 provide('selectedServerId', selectedServerId)
@@ -149,7 +119,7 @@ function handleStationSelect(serverId: string, ca: number, state: string, statio
   selectedCA.value = ca
   selectedStationName.value = stationName
   selectedCategory.value = null
-  selectedPoints.value = []
+  dataPointTableRef.value?.clearSelection()
   dataPointTableRef.value?.loadData()
 }
 
@@ -159,11 +129,11 @@ function handleCategorySelect(serverId: string, ca: number, category: string, st
   selectedCA.value = ca
   selectedStationName.value = stationName
   selectedCategory.value = category
-  selectedPoints.value = []
+  dataPointTableRef.value?.clearSelection()
   dataPointTableRef.value?.loadData()
 }
 
-function handlePointSelect(points: { ioa: number; asdu_type: string; category: string; value: string }[]) {
+function handlePointSelect(points: DataPointInfo[]) {
   selectedPoints.value = points
 }
 
@@ -300,7 +270,7 @@ provide('resetWorkspaceView', resetWorkspaceView)
       class="splitter-tree"
       axis="x"
       :min="TREE_MIN"
-      :max="TREE_MAX"
+      :max="treeMax"
       v-model="treeWidth"
     />
     <main class="content-area">
@@ -314,7 +284,7 @@ provide('resetWorkspaceView', resetWorkspaceView)
       class="splitter-panel"
       axis="x"
       :min="PANEL_MIN"
-      :max="PANEL_MAX"
+      :max="panelMax"
       v-model="panelWidth"
       reverse
     />

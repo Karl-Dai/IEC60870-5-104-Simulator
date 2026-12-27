@@ -153,12 +153,7 @@ describe('DataPointTable 子站数据表', () => {
     expect(vm.selectedRows).toEqual([B])
     expect(vm.editingPointDefinition).toEqual(B)
     expect(vm.showEditModal).toBe(true)
-    expect(wrapper.emitted('point-select')?.at(-1)?.[0]).toEqual([{
-      ioa: B.ioa,
-      asdu_type: B.asdu_type,
-      category: B.category,
-      value: B.value,
-    }])
+    expect(wrapper.emitted('point-select')?.at(-1)?.[0]).toEqual([B])
     wrapper.unmount()
   })
 
@@ -205,6 +200,48 @@ describe('DataPointTable 子站数据表', () => {
     expect(vm.contextMenu.show).toBe(false)
     expect(vm.editingPointDefinition).toEqual(B)
     expect(vm.showEditModal).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('排序后 Shift 选择按原点位和当前显示顺序计算范围', async () => {
+    invokeMock.mockResolvedValue({ points: [A, B, C], seq: 1, total_count: 3 })
+    const { wrapper, refs } = mountTable()
+    await selectStation(refs)
+    await enterMultiSelect(wrapper)
+    await wrapper.get('th.col-ioa').trigger('click')
+    await wrapper.findAll('tbody tr')[1].trigger('click', { shiftKey: true })
+    expect(wrapper.emitted('point-select')?.at(-1)?.[0]).toEqual([B, A])
+    wrapper.unmount()
+  })
+
+  it('方向键跟随虚拟行，切站及搜索清空后不带入旧滚动位置', async () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ ...A, ioa: i + 1 }))
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd !== 'list_data_points_since') return []
+      const points = args.commonAddress === 1 ? many : [B]
+      return { points, seq: 1, total_count: points.length }
+    })
+    const { wrapper, refs } = mountTable()
+    await selectStation(refs)
+    const list = wrapper.get('.table-scroll-container')
+    Object.defineProperty(list.element, 'clientHeight', { value: 360 })
+    const vm = wrapper.vm as unknown as { scrollTop: number }
+    list.element.scrollTop = vm.scrollTop = 3600
+    await nextTick()
+    const row = wrapper.findAll('tbody tr').find(r => r.get('.col-ioa').text() === '110')!
+    await row.trigger('click')
+    for (let i = 0; i < 25; i++) await list.trigger('keydown', { key: 'ArrowDown' })
+    expect(list.element.scrollTop).toBe(4500)
+    expect(wrapper.get('tr.selected .col-ioa').text()).toBe('135')
+    await wrapper.get('.search-input').setValue('999')
+    await wrapper.get('.search-input').setValue('198')
+    expect(wrapper.get('tbody .col-ioa').text()).toBe('198')
+    await wrapper.get('.search-input').setValue('')
+    vm.scrollTop = 3600
+    refs.selectedCA.value = 2
+    await flushPromises()
+    expect(vm.scrollTop).toBe(0)
+    expect(wrapper.get('tbody .col-ioa').text()).toBe('2')
     wrapper.unmount()
   })
 
@@ -619,12 +656,7 @@ describe('DataPointTable 子站数据表', () => {
     expect(vm.selectedRows).toHaveLength(1)
     expect(vm.selectedRows[0]).toMatchObject({ ioa: 20, asdu_type: 'M_SP_TB_1' })
     const lastSelection = wrapper.emitted('point-select')?.at(-1)?.[0]
-    expect(lastSelection).toEqual([{
-      ioa: 20,
-      asdu_type: 'M_SP_TB_1',
-      category: '单点 (SP)',
-      value: 'on',
-    }])
+    expect(lastSelection).toEqual(backend)
     wrapper.unmount()
   })
 })

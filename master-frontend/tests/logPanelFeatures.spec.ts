@@ -275,6 +275,24 @@ describe('master communication log enhancements', () => {
     expect(panel.findAll('.conn-select option')).toHaveLength(1)
   })
 
+  it('keeps the manual target and its backend logging enabled over a polling tick', async () => {
+    vi.useFakeTimers()
+    try {
+      const panel = await mountPanel()
+      await panel.find('.conn-select').setValue('conn-2')
+      await flushPromises()
+      invokeMock.mockClear()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(invokeMock).toHaveBeenCalledWith('list_connections')
+      expect((panel.find('.conn-select').element as HTMLSelectElement).value).toBe('conn-2')
+      expect(invokeMock).not.toHaveBeenCalledWith('set_logging_enabled', expect.anything())
+    } finally {
+      wrapper?.unmount()
+      wrapper = null
+      vi.useRealTimers()
+    }
+  })
+
   it('renders and colors the wire APCI kind even when the serialized label is misleading', async () => {
     const iFrame = entry(1, 'rx', { i_frame: 'misleading' }, 'wire I')
     iFrame.raw_bytes = [0x68, 0x0a, 0x00, 0x00, 0x00, 0x00, 13, 0, 0, 0, 0, 0]

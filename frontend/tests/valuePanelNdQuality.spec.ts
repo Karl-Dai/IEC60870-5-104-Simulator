@@ -25,8 +25,7 @@ function makeDetail(asdu_type: string): Detail {
 }
 
 async function mountSingle(detail: Detail) {
-  invokeMock.mockResolvedValue(detail) // get_data_point 返回该点(单对象,非数组)
-  const selectedPoints = ref([{ ioa: detail.ioa, asdu_type: detail.asdu_type, value: detail.value }])
+  const selectedPoints = ref([detail])
   const w = mount(ValuePanel, {
     global: {
       provide: {

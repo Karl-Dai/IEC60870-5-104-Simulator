@@ -7,17 +7,32 @@ import AppInput from './ui/AppInput.vue'
 
 const { state, dialogConfirm, dialogCancel } = useDialogState()
 const { t } = useI18n()
+const dialogRef = ref<HTMLElement | null>(null)
 const inputRef = ref<InstanceType<typeof AppInput> | null>(null)
 const inputValue = ref('')
+let opener: HTMLElement | null = null
 
-watch(() => state.value.visible, async (visible) => {
-  if (visible && state.value.mode === 'prompt') {
-    inputValue.value = state.value.defaultValue
-    await nextTick()
+// Queued dialogs can replace one another without a change to visible.
+watch(state, async (dialog, previous) => {
+  if (!dialog.visible) {
+    opener?.focus()
+    opener = null
+    return
+  }
+  if (!previous?.visible && document.activeElement instanceof HTMLElement) {
+    opener = document.activeElement
+  }
+  inputValue.value = dialog.defaultValue
+  await nextTick()
+  if (state.value !== dialog) return
+  if (dialog.mode === 'prompt') {
     inputRef.value?.focus()
     inputRef.value?.select()
+  } else {
+    // Default to Cancel on a confirmation, OK on an informational alert.
+    dialogRef.value?.querySelector('button')?.focus()
   }
-})
+}, { immediate: true })
 
 function handleConfirm() {
   if (state.value.mode === 'prompt') {
@@ -28,10 +43,30 @@ function handleConfirm() {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter') {
-    handleConfirm()
-  } else if (e.key === 'Escape') {
+  if (e.isComposing) return
+  // A held key must not dismiss the next dialog as focus moves to it.
+  if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) {
+    e.preventDefault()
+    e.stopPropagation()
+    return
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
     dialogCancel()
+  } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
+    // Buttons must keep their native activation, including Enter on Cancel.
+    e.preventDefault()
+    handleConfirm()
+  } else if (e.key === 'Tab') {
+    const items = dialogRef.value?.querySelectorAll<HTMLElement>('[tabindex="0"], input, button')
+    if (!items?.length) return
+    const start = items.item(e.shiftKey ? items.length - 1 : 0)
+    const end = items.item(e.shiftKey ? 0 : items.length - 1)
+    if (e.target === end) {
+      e.preventDefault()
+      start.focus()
+    }
   }
 }
 </script>
@@ -40,19 +75,17 @@ function handleKeydown(e: KeyboardEvent) {
   <Teleport to="body">
     <Transition name="dialog-pop">
     <div v-if="state.visible" class="dialog-backdrop dialog-blur" @mousedown.self="dialogCancel" @keydown="handleKeydown">
-      <div class="dialog" :class="{ 'dialog--alert': state.mode === 'alert' }" role="dialog" aria-modal="true">
+      <div ref="dialogRef" class="dialog" :class="{ 'dialog--alert': state.mode === 'alert' }" role="dialog" aria-modal="true" :aria-label="state.title">
         <div class="dialog-header">
           <span class="dialog-title">{{ state.title }}</span>
         </div>
         <div class="dialog-body">
-          <p class="dialog-message" data-testid="app-dialog-message" tabindex="0">{{ state.message }}</p>
+          <p :key="state.message" class="dialog-message" data-testid="app-dialog-message" tabindex="0">{{ state.message }}</p>
           <AppInput
             v-if="state.mode === 'prompt'"
             ref="inputRef"
             v-model="inputValue"
             class="dialog-input"
-            @keydown.enter="handleConfirm"
-            @keydown.escape="dialogCancel"
           />
         </div>
         <div class="dialog-footer">

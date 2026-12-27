@@ -83,6 +83,15 @@ describe('NewConnectionModal SOCKS5', () => {
     useI18n().setLocale('zh-CN')
   })
 
+  it.each(['12.3', '42abc', '1e3', '8, 65535', '4, 0'])('拒绝错误公共地址而不截断或忽略 %s', async (value) => {
+    const { wrapper, showAlert } = mountModal()
+    await wrapper.find('input[placeholder="1, 2, 3"]').setValue(value)
+    await wrapper.find('.btn-primary').trigger('click')
+    expect(showAlert).toHaveBeenCalledWith(expect.stringContaining('公共地址'))
+    expect(invokeMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each(['Connected', 'Connecting', 'Error'])('取消编辑时保留 %s 连接', async (state) => {
     invokeMock.mockResolvedValue([editableConnection(state)])
     const { wrapper, showConfirm, selectedConnectionState } = mountModal()
